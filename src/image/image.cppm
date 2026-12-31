@@ -1,0 +1,114 @@
+// What okbc takes from the bytes of an image, flat: its memory as loaded at 0, where its code lies,
+// where its functions begin, and which words hold addresses. Names, relocations and the note are
+// read by libokld; the program headers, the dynamic table and the search table of `.eh_frame_hdr`
+// are read here. docs/spec/images.md states what an image must keep; what is known from these alone
+// is looked at here (T-1, T-2), the rest where the instructions are.
+export module okbc.image;
+
+import std;
+
+export namespace okbc::image {
+
+inline constexpr std::uint32_t kNone = 0xffff'ffff;
+
+// Why an image cannot be translated: the rule of docs/spec/images.md it breaks (empty: it is no
+// image at all), where, and what was found.
+struct Refusal {
+    std::string rule;
+    std::uint64_t address{0};
+    std::string what;
+};
+
+struct Range {
+    std::uint64_t begin{0}, end{0};
+    constexpr bool holds(std::uint64_t address) const {
+        return address >= begin && address < end;
+    }
+};
+
+// A stretch of a function's code whose calls, when an exception passes, go on at `pad`.
+struct CallSite {
+    std::uint64_t begin{0}, end{0}, pad{0};
+};
+
+struct Function {
+    std::uint64_t address{0};
+    std::uint64_t size{0};  // as the search table records it; 0 where it does not
+    std::string name;       // empty where no symbol names it
+    bool unwinds{false};    // has code of its own to run while an exception passes (an LSDA)
+    std::vector<std::uint64_t> pads;  // where that code begins, as its LSDA says: sorted, each once
+    std::vector<CallSite> sites;      // the LSDA's call sites that have a pad, in its order
+};
+
+struct Import {
+    std::string name;
+    bool weak{false};
+    bool object{false};  // a datum, not a function
+};
+
+// A word of the image that holds an address: at `at`, `value` as an address of the image, or
+// `value` more than what the import numbered `import` names, or `value` itself where `absolute`.
+struct Pointer {
+    std::uint64_t at{0};
+    std::uint64_t value{0};
+    std::uint32_t import_index{kNone};
+    bool absolute{false};
+};
+
+struct Export {
+    std::string name;
+    std::uint64_t address{0};
+};
+
+// A library merged into an image: its name, where it lies and the SHA-256 of its bytes.
+struct Library {
+    std::string name;
+    std::uint64_t at{0};
+    std::array<std::uint8_t, 32> digest{};
+};
+
+struct Image {
+    std::array<std::uint8_t, 32> digest{};  // SHA-256 of the bytes it was read from
+    bool openkal{false};                    // carries the note of the ok format
+    std::vector<std::byte> memory;          // the image as it is loaded at 0, before any relocation
+    std::vector<Range> code;                // its executable segments
+    std::uint64_t entry{0};                 // 0: none
+    std::vector<Function> functions;        // sorted by address, each in the code
+    std::vector<Import> imports;
+    std::vector<Pointer> pointers;
+    std::vector<Export> exports;  // the functions it offers by name
+    std::unordered_map<std::uint64_t, std::string>
+        names;  // what the symbols call addresses of the code
+    std::unordered_map<std::string, std::uint64_t>
+        defined;  // the names others may bind to, and where each is
+    std::string soname;
+    std::vector<std::string> needed;
+    std::uint64_t dynamic{0}, dynamic_size{0};  // its dynamic section
+    std::vector<Library> libraries;             // those merged into it
+
+    bool in_code(std::uint64_t address) const {
+        for (const auto& each : code)
+            if (each.holds(address))
+                return true;
+        return false;
+    }
+    const Function* function_at(std::uint64_t address) const;  // the one that begins there
+};
+
+// `recorded_only`: whether the image must record its functions (T-1), as one that is translated
+// must; a front end reads a program that records none, to find them itself.
+std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool recorded_only = true);
+
+// `program` and the libraries it needs, each read by `read`, as one image (merge.cpp).
+std::expected<Image, Refusal> merge(Image program, std::vector<Image> libraries);
+
+}  // namespace okbc::image
+
+namespace okbc::image {
+
+const Function* Image::function_at(std::uint64_t address) const {
+    const auto found = std::ranges::lower_bound(functions, address, {}, &Function::address);
+    return found != functions.end() && found->address == address ? &*found : nullptr;
+}
+
+}  // namespace okbc::image

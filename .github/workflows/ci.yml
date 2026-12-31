@@ -1,0 +1,176 @@
+name: CI
+
+# What this workflow asserts about okbc.
+#
+#   test     the whole suite on Linux of both architectures and on macOS. On Linux
+#            x86-64 the programs that the images are compared with run under an
+#            emulator of aarch64; on Linux arm64 they run on the processor, and
+#            the images run as they are under okrun, a second witness. On Linux
+#            x86-64 a second build of okbc, by another compiler, writes the same
+#            bytes (OKBC_OTHER). A case that is skipped where the job has what it
+#            needs is a failure.
+#   windows  okbc and its command build.
+#   format   the sources are as .clang-format has them.
+#
+# The tools are those of xlings.toml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  XLINGS_NON_INTERACTIVE: '1'
+  XLINGS_VERSION: v2026.12.23.1
+  # The second compiler, whose okbc writes what the first one's does.
+  OTHER: llvm@22.1.8
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # `skipped`: what a case may want that this machine cannot have.
+          - os: ubuntu-24.04
+            other: true
+            skipped: 'a processor of aarch64 \('
+          # xlings has no llvm 22 for this processor: clang and lld are the distribution's of
+          # apt.llvm.org, and there is no second compiler.
+          - os: ubuntu-24.04-arm
+            other: false
+            skipped: 'another build of okbc'
+          - os: macos-15
+            other: false
+            skipped: 'a processor of aarch64 that runs programs of Linux|a processor of aarch64 \(|another build of okbc'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xlings
+        run: |
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/quick_install.sh" https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh
+          bash "$RUNNER_TEMP/quick_install.sh" "$XLINGS_VERSION"
+          echo "$HOME/.xlings/subos/current/bin" >> "$GITHUB_PATH"
+
+      - name: clang and lld from apt.llvm.org, where xlings has none
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          set -euo pipefail
+          sed -i '/^llvm/d' xlings.toml
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+          sudo bash "$RUNNER_TEMP/llvm.sh" 22
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+      - name: Install the tools (xlings.toml)
+        run: |
+          for attempt in 1 2 3 4 5; do
+            xlings update > /dev/null 2>&1 || true
+            if xlings install -y; then break; fi
+            [ "$attempt" = 5 ] && { echo "::error::the tools of xlings.toml could not be installed"; exit 1; }
+            sleep 60
+          done
+          mcpp --version
+          mcpp self config --mirror GLOBAL -y
+
+      - name: The emulator of aarch64
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          xlings install -y xim:qemu-user-aarch64@7.2.0
+          qemu-aarch64-static --version
+
+      - name: Build
+        run: mcpp build --workspace
+
+      - name: okbc by another compiler
+        if: matrix.other
+        run: |
+          set -euo pipefail
+          mcpp toolchain install "${OTHER%@*}" "${OTHER#*@}"
+          mcpp build --release -p apps/okbc --toolchain "$OTHER"
+          made="$(find "$PWD/target" -type f -name okbc -path '*/release/bin/okbc-cli/*' | head -1)"
+          cp "$made" "$RUNNER_TEMP/okbc-other"
+          echo "OKBC_OTHER=$RUNNER_TEMP/okbc-other" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          mcpp test --workspace --timeout 1800 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+      - name: Nothing skipped that could have run
+        env:
+          SKIPPED: ${{ matrix.skipped }}
+        run: |
+          set -euo pipefail
+          said="$(grep -E '^ *skip ' "$RUNNER_TEMP/test.log" || true)"
+          printf '%s\n' "$said"
+          wanting="$(printf '%s\n' "$said" | grep 'skip' | grep -Ev "missing capability: ($SKIPPED)" || true)"
+          if [ -n "$wanting" ]; then
+            echo "::error::cases were skipped that this job has the tools for"
+            printf '%s\n' "$wanting"
+            exit 1
+          fi
+
+  windows:
+    name: build (windows-2022)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xlings
+        shell: pwsh
+        run: |
+          irm https://d2learn.org/xlings-install.ps1.txt | iex
+          "$env:USERPROFILE\.xlings\subos\current\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # The one tool a build needs, installed as the project's: a tool installed for the user alone
+      # is not taken for the one xlings.toml asks for.
+      - name: Install mcpp (xlings.toml)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i -E '/^(llvm|llvm-tools|node|okrun) *=/d' xlings.toml
+          for attempt in 1 2 3 4 5; do
+            xlings update > /dev/null 2>&1 || true
+            if xlings install -y; then break; fi
+            [ "$attempt" = 5 ] && { echo "::error::the tools of xlings.toml could not be installed"; exit 1; }
+            sleep 60
+          done
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mcpp --version
+          mcpp self config --mirror GLOBAL -y
+          mcpp build --workspace
+
+  format:
+    name: format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xlings
+        run: |
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/quick_install.sh" https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh
+          bash "$RUNNER_TEMP/quick_install.sh" "$XLINGS_VERSION"
+          echo "$HOME/.xlings/subos/current/bin" >> "$GITHUB_PATH"
+
+      - name: clang-format of the version xlings.toml declares
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^llvm-tools *= *"\([^"]*\)".*/\1/p' xlings.toml)"
+          xlings update > /dev/null 2>&1 || true
+          xlings install "llvm-tools@$version" -y -g
+          clang-format --version
+          git ls-files '*.cpp' '*.cppm' '*.h' | xargs clang-format --style=file --dry-run -Werror

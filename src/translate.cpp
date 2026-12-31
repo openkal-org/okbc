@@ -1,0 +1,237 @@
+// The whole: read, decode, simplify, write. For WebAssembly one function is held at a time: the
+// image's functions are read once to say what the module is narrowed by and what lies in its
+// memory, and once more to be written.
+module okbc;
+
+import std;
+import okbc.parallel;
+
+namespace okbc {
+
+namespace {
+
+Refusal refused(std::string rule, std::uint64_t address, std::string what) {
+    return Refusal{{}, address, std::move(rule), std::move(what)};
+}
+// A fault of okbc's own, at the address of the image it was found at.
+Refusal wrong(const ir::Problem& problem, std::uint64_t base) {
+    return Refusal{problem.function, problem.address > base ? problem.address - base : 0, "",
+                   "okbc itself is wrong: " + problem.what};
+}
+
+// okir as text: every function at once, since that is what is written.
+std::expected<Translation, Refusal> to_okir(const image::Image& image, const Request& request) {
+    auto lifted = aarch64::lift(image, {.base = request.base, .copies = request.copies});
+    if (!lifted)
+        return std::unexpected(lifted.error());
+    if (const auto done = pass::optimise(lifted->program, lifted->functions); !done)
+        return std::unexpected(wrong(done.error(), request.base));
+    for (auto& function : lifted->program.functions)
+        ir::canonical(function);  // the writer of wasm does it for itself
+    Translation out;
+    out.report = {.gaps = std::move(lifted->gaps),
+                  .functions = lifted->functions,
+                  .untold = lifted->untold,
+                  .code_bytes = lifted->code_bytes,
+                  .output_bytes = 0,
+                  .base = lifted->base,
+                  .end = lifted->end,
+                  .entry = lifted->entry};
+    const auto text = ir::print(lifted->program);
+    out.output.resize(text.size());
+    std::ranges::transform(text, out.output.begin(),
+                           [](char c) { return static_cast<std::byte>(c); });
+    return out;
+}
+
+std::expected<Translation, Refusal> to_wasm(const image::Image& image,
+                                            const std::array<std::uint8_t, 32>& digest,
+                                            const Request& request) {
+    std::uint64_t code = 0;
+    for (const auto& range : image.code)
+        code += range.end - range.begin;
+    Pool pool{threads_for(request.threads, code)};
+    const auto lifting =
+        aarch64::Lifting::of(image,
+                             {.base = request.base, .copies = request.copies, .pool = &pool});
+    if (!lifting)
+        return std::unexpected(lifting.error());
+    const auto& decoded = lifting->declared();  // as the decoder's functions call one another
+    const auto count = static_cast<std::uint32_t>(decoded.functions.size());
+    const auto narrowable = lifting->functions();
+
+    // Every function once: what it says of the narrowing, what it keeps in the memory and what of
+    // the image it read. Where what it keeps lies is known once those before it are read.
+    Translation out;
+    std::vector<pass::Summary> summaries(count);
+    std::vector<std::uint64_t> kept_at(count);
+    std::vector<image::Range> instructions;
+    std::vector<ir::Data> kept;
+    auto free = lifting->free();
+    struct First {
+        aarch64::Read read;
+        pass::Summary summary;
+        std::optional<Refusal> refused;
+    };
+    std::optional<Refusal> refused;
+    pool.in_order(
+        count,
+        [&](std::uint32_t f) {
+            First first{.read = lifting->function(f, lifting->free()),
+                        .summary = {},
+                        .refused = {}};
+            if (const auto done = pass::prepare(first.read.function, decoded, true); !done)
+                first.refused = wrong(done.error(), request.base);
+            else
+                first.summary = pass::summarize(first.read.function, f, narrowable);
+            first.read.function = {};
+            return first;
+        },
+        [&](std::uint32_t f, First first) {
+            if (first.refused) {
+                refused = std::move(first.refused);
+                return false;
+            }
+            kept_at[f] = free;
+            if (const auto size = first.read.kept.size()) {
+                kept.push_back({free, std::move(first.read.kept)});
+                free += (size + 7) / 8 * 8;
+            }
+            instructions.append_range(first.read.instructions);
+            out.report.gaps.append_range(first.read.gaps);
+            summaries[f] = std::move(first.summary);
+            return true;
+        });
+    if (refused)
+        return std::unexpected(std::move(*refused));
+    const auto narrowed = pass::decide(summaries, decoded, narrowable);
+    summaries = {};
+
+    // The module's declarations as they are once narrowed: a function of the uniform signature
+    // stands, in the table, for each narrowed one.
+    auto declared = decoded;
+    for (const auto f : narrowed.narrowed)
+        declared.functions[f].signature = pass::signature_of(decoded, narrowed, f);
+    std::vector<std::uint32_t> stands(count, ir::kNone);
+    for (const auto f : narrowed.narrowed) {
+        stands[f] = static_cast<std::uint32_t>(declared.functions.size());
+        ir::Function declaration;
+        declaration.name = "through." + declared.functions[f].name,
+        declaration.address = declared.functions[f].address,
+        declaration.signature = decoded.signatures.front();
+        declared.functions.push_back(std::move(declaration));
+    }
+    for (auto& [address, function] : declared.callable)
+        if (function < count && stands[function] != ir::kNone)
+            function = stands[function];
+
+    auto memory = lifting->memory(instructions, std::move(kept), free);
+    instructions = {};
+    declared.data = std::move(memory.data);
+    out.report.functions = narrowable;
+    out.report.untold = lifting->untold();
+    out.report.code_bytes = lifting->code_bytes();
+    out.report.base = lifting->base(), out.report.end = memory.end,
+    out.report.entry = lifting->entry();
+
+    wasm::Layout layout{.base = lifting->base(),
+                        .end = memory.end,
+                        .entry = lifting->entry(),
+                        .digest = digest,
+                        .weak = {},
+                        .libraries = {},
+                        .version = std::string(kVersion),
+                        .features = request.features,
+                        .names = request.names,
+                        .copying = {}};
+    if (const auto copying = lifting->copying())
+        layout.copying = wasm::Copying{copying->number, copying->address};
+    for (auto& each : memory.weak)
+        layout.weak.push_back({std::move(each.name), std::move(each.words)});
+    for (const auto& each : image.libraries)
+        layout.libraries.push_back({each.name, lifting->base() + each.at});
+    const auto kept_declarations = declared;  // what the rewritten functions are held to
+    wasm::Writing writing{std::move(declared), std::move(layout)};
+
+    // Every function once more, narrowed and written; then those that stand for the narrowed ones.
+    const auto write = [&](ir::Function function) -> std::expected<void, Refusal> {
+        if (const auto done = pass::finish(function, kept_declarations); !done)
+            return std::unexpected(wrong(done.error(), request.base));
+        if (const auto done = writing.function(std::move(function)); !done)
+            return std::unexpected(wrong(done.error(), 0));
+        return {};
+    };
+    using Second = std::expected<std::shared_ptr<wasm::Writing::Made>, Refusal>;
+    pool.in_order(
+        count,
+        [&](std::uint32_t f) -> Second {
+            auto read = lifting->function(f, kept_at[f]);
+            if (const auto done = pass::prepare(read.function, decoded, true); !done)
+                return std::unexpected(wrong(done.error(), request.base));
+            pass::apply(read.function, f, narrowed, count);
+            if (const auto done = pass::finish(read.function, kept_declarations); !done)
+                return std::unexpected(wrong(done.error(), request.base));
+            auto made = writing.make(f, std::move(read.function));
+            if (!made)
+                return std::unexpected(wrong(made.error(), 0));
+            return std::move(*made);
+        },
+        [&](std::uint32_t, Second made) {
+            if (!made) {
+                refused = std::move(made.error());
+                return false;
+            }
+            if (const auto done = writing.take(std::move(*made)); !done)
+                refused = wrong(done.error(), 0);
+            return !refused;
+        });
+    if (refused)
+        return std::unexpected(std::move(*refused));
+    for (const auto f : narrowed.narrowed)
+        if (const auto done = write(pass::through(kept_declarations.functions[f], f,
+                                                  decoded.signatures.front(), narrowed));
+            !done)
+            return std::unexpected(done.error());
+    auto written = writing.finish();
+    if (!written)
+        return std::unexpected(wrong(written.error(), 0));
+    out.output = std::move(*written);
+    return out;
+}
+
+}  // namespace
+
+std::expected<Translation, Refusal> translate(const Request& request) {
+    if (request.part)
+        return std::unexpected(
+            refused("", request.part->begin,
+                    "translating a part of an image alone is not supported yet"));
+    auto read = image::read(request.image);
+    if (!read)
+        return std::unexpected(refused(read.error().rule, read.error().address, read.error().what));
+    if (!request.needed.empty()) {  // without them, the runner binds what the image imports
+        std::vector<image::Image> libraries;
+        for (const auto& each : request.needed) {
+            auto library = image::read(each.bytes);
+            if (!library)
+                return std::unexpected(
+                    refused(library.error().rule, library.error().address,
+                            std::format("{}: {}", each.name, library.error().what)));
+            if (library->soname.empty())
+                library->soname = each.name;
+            libraries.push_back(std::move(*library));
+        }
+        auto merged = image::merge(std::move(*read), std::move(libraries));
+        if (!merged)
+            return std::unexpected(
+                refused(merged.error().rule, merged.error().address, merged.error().what));
+        read = std::move(*merged);
+    }
+    auto out = request.target == Target::okir ? to_okir(*read, request)
+                                              : to_wasm(*read, read->digest, request);
+    if (out)
+        out->report.output_bytes = out->output.size();
+    return out;
+}
+
+}  // namespace okbc

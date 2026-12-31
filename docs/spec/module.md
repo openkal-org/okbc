@@ -1,0 +1,103 @@
+# The module that is written
+
+What a WebAssembly module written by okbc takes from who runs it, and gives. The runner is an implementation of
+openkal in the module's host; it knows nothing of okbc but this.
+
+## Memory
+
+| | |
+|---|---|
+| M-1 | The module imports its memory, `okbc.memory`: wasm32, shared, with a maximum of 65536 pages. The runner makes a shared memory of at least ⌈`end` / 65536⌉ pages, with any maximum up to that. |
+| M-2 | The image lies at `okbc.base`, an exported constant (`i32`), a multiple of 65536 and not 0, as a loader maps it: its ELF header and program headers are there where they lie in a loaded segment, as in every image `okld` writes, and with them the dynamic section and the notes. The bytes of the instructions that were translated read as 0: nothing runs them there, and what lies among them that is not an instruction is kept. The first 65536 bytes hold nothing. |
+| M-3 | `okbc.end`, an exported constant (`i32`), is the first address past the image and what the module keeps with it. What lies above is the runner's to give out (`kal_alloc`, `kal_region_*`, `kal_map_*`). |
+| M-4 | Pointers in memory are 64 bits wide, their upper half 0. |
+
+The module writes its data and its relocated pointers into memory as it is instantiated, once for each memory: a
+second instance over the same memory is told by the global `okbc.started` (imported, `i32`; not 0: the memory is
+already filled).
+
+The initialisers and finalisers of the image are not run by the module. The runner reads them from the dynamic section
+at `okbc.base` (M-2) and enters each with `okbc.enter`: the initialisers before the entry, the finalisers after it, as
+a loader does.
+
+## What it asks for
+
+| | |
+|---|---|
+| M-5 | Every name the image imports, of openkal (`kal_…`) and of the loader (`oki_…`) alike, is imported as a function `kal.<name>` of the type (`i64` × 8, `i64`) → `i64`. |
+| M-6 | The first eight are the call's arguments in order, a pointer or a number in each; what the call does not have is not defined. The ninth is the stack pointer: a ninth argument and on lie there, eight bytes each. |
+| M-7 | The result is the call's, widened by its sign where it is an `int`. A call that gives nothing gives anything. |
+| M-8 | A runner that finds a pointer or a size whose upper half is not 0 refuses the call with `kal_err_invalid`. |
+
+A runner may make a call wait: the functions are then `WebAssembly.Suspending`, and what enters the module is
+`WebAssembly.promising`.
+
+### Names imported weakly
+
+The image takes the address of an import only through words of its memory that its relocations name (those of its
+table of addresses and its data): the address of an import is a number below `okbc.base`, and a call to it through such
+a number reaches the import. The custom section lists under `weak` each name imported weakly with those words. For a
+weak name the runner does not have, it gives a function that is never called and writes 0 into each of the name's words
+before it enters the module: the image then reads 0 for the name and does not call it.
+
+## Libraries
+
+An image that needs others, such as a C library, is translated with them into one module: each library lies after what
+comes before it, at a multiple of 65536, and a name one of them defines is bound to it, the image's first. What runs
+before and after each is in the arrays the image's dynamic section names, the libraries' first. A name none of them
+defines is imported (M-5).
+
+## How it is entered
+
+| | |
+|---|---|
+| M-9 | `okbc.enter(address: i64, first: i64, second: i64, stack: i64, thread: i64) → i64` calls the function of the image at `address` with `first` and `second` as its first two arguments, its stack ending at `stack` and `thread` in the processor's thread register. A walk of the stack from within ends at this call. |
+| M-10 | `okbc.entry`, an exported constant (`i64`), is the address of the image's entry, 0 where it has none. |
+| M-11 | A task that openkal starts is a second instance over the same memory, entered at the task's function. |
+| M-19 | `okbc.thread`, an exported mutable global (`i64`), is the instance's thread register as it stands. A runner that starts a context with the caller's register, as `kal_space_start` does, reads it in the calling instance and gives it to `okbc.enter` in the new one. |
+| M-12 | Each function the image exports by name is exported as `okbc.export.<name>`, of the type (`i64` × 8, `i64`) → `i64`: eight arguments and the stack pointer, the thread register as last given to `okbc.enter`. It is how a library's functions are called. |
+
+## Leaving from the middle
+
+| | |
+|---|---|
+| M-13 | A jump that leaves activations and goes into one that is still there (`longjmp`, the last instruction of an unwinder) is thrown as a WebAssembly exception of the module's first tag, `(i64, i64, i64, i64)`: the address, the stack pointer and two words. The function that can be come back into catches it. The form is that of `try` and `catch`, which every engine with threads and SIMD takes, that of iOS 18 among them; `exnref` is not used. |
+| M-14 | An exception that leaves `okbc.enter` or an export means that the program went to where no activation can be come back into, or made anew (M-20): the runner ends it. |
+| M-20 | An image that imports `kal_space_start` can begin a copy of itself, on whose engine stack none of the caller's activations are. The call that begins one therefore leaves every activation as an exception of the module's second tag, `(i64)`, and each function beneath which a copy may be begun writes, as that passes, a record of what it holds below the program's stack pointer. `okbc.enter`, or the export that was called, catches it, asks the runner for the copy, and makes the activations anew from the records, the outermost first, each going on behind the call it was in, with what the runner gave. The copy begins at the address the program has of `kal_space_start`, which `okbc.enter` takes for itself: it calls what the program named, and where that leaves for a caller (`longjmp`), the activations up to that one are made anew and the jump is made from above it. A runner does nothing for it: it begins the copy as it begins a task (M-11), over the copy of the memory, with `okbc.started` not 0 and the caller's thread register (M-19). The records need that much memory free below the stack pointer of the call: for each function on the way, at most 8 bytes for each register a call keeps and 24 more. A copy begun by a copy before it has left for a caller does not have those callers. A module translated to make no copies answers `kal_space_start` itself with `kal_err_not_supported` and never calls the runner's. |
+
+## Calls deeper than a thread
+
+An engine gives a thread a stack of its own size, which no interface names; in WebKit on Apple's systems a worker has
+512 KB. A program is not held to it: where a thread's stack runs short, a call is made on another.
+
+| | |
+|---|---|
+| M-15 | The module imports a mutable global `okbc.room` (`i32`): the bytes of engine stack that the runner says this instance's thread still has. The module reads it when it is instantiated and each time `okbc.continue` is entered, counts from there in a global of its own, and does not write it. A function that can be on a cycle of calls takes from it on entry what it costs, and gives it back on every way out, an exception it catches among them. The cost is counted as the engine's first tier lays a frame out, 16 bytes for each parameter, local and operand at its deepest and 128 more, of the function and of the chain of calls under it that keeps no account. |
+| M-16 | `okbc.least`, an exported constant (`i32`), is at least the most any one function takes. A runner gives each instance no less, or a call would be handed on for ever. |
+| M-17 | Where less is left than a function takes, it is not entered: its call is written to a block on the program's stack, under the stack pointer and 128 bytes below it, and the import `okbc.deeper(block: i64)` is called. The runner has the export `okbc.continue(block: i64)` called in another instance over the same memory, on another thread, with that instance's own room, and returns from `okbc.deeper` once that has returned. |
+| M-18 | What the block holds is the module's alone; the runner needs its address and nothing else. An exception by which the continued call is left (M-13, M-20) is kept in the block and thrown again where `okbc.deeper` returns. |
+
+The program sees nothing of it: the memory, the stack pointer and the words of the task are the same.
+
+## What it says of itself
+
+A custom section `okbc` holds JSON:
+
+| Key | Is |
+|---|---|
+| `format` | 1. A runner refuses a format it does not know. |
+| `okbc` | the version of okbc |
+| `sha256` | of the image the module was made from, in hexadecimal |
+| `base`, `end`, `entry` | the values of the exports of those names, so that the memory can be made before the module is instantiated |
+| `imports` | the names imported as `kal.<name>` |
+| `libraries` | `[{"name": …, "at": address}]`: the libraries merged into the image, and where each lies, its ELF header there as the image's is at `base` |
+| `weak` | `[{"name": …, "at": [address, …]}]`: the names imported weakly and the words that hold their addresses |
+| `needs` | what the engine must have beyond the core, threads and SIMD, each a word below |
+
+| `needs` | The engine must | Made when |
+|---|---|---|
+| `fused-madd` | take relaxed SIMD and round `relaxed_madd` and `relaxed_nmadd` once, not twice. The runner tests this once. | okbc is given the feature `relaxed-simd` and the image multiplies and adds with one rounding |
+| `wide-arithmetic` | take `i64.mul_wide_s` and `i64.mul_wide_u` | okbc is given the feature `wide-arithmetic` and the image takes the upper half of a product of 64 bits |
+
+A runner whose engine lacks what is needed refuses the module; a module translated without the feature computes the
+same results with what every engine has.
