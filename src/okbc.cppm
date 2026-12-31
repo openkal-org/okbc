@@ -1,0 +1,103 @@
+// libokbc: a program that is already built, made into the same program for another target. The
+// bytes of an image and a target go in; the output's bytes and a report come out. It reads no file,
+// starts no process, asks the platform for nothing, and keeps nothing between calls, so that
+// several translations may run at once in one process.
+module;
+
+#include <okbc.h>
+
+export module okbc;
+
+export import okbc.ir;
+export import okbc.image;
+export import okbc.aarch64;
+export import okbc.pass;
+export import okbc.wasm;
+export import okbc.front;
+
+import std;
+
+// The C interface, include/okbc.h.
+export using ::okbc_u64;
+export using ::okbc_u32;
+export using ::okbc_size;
+export using ::okbc_request;
+export using ::okbc_place;
+export using ::okbc_report;
+export using ::okbc_sink;
+export using ::okbc_translate;
+export using ::okbc_library;
+export using ::okbc_program;
+export using ::okbc_make_image;
+export using ::okbc_version;
+export using ::OKBC_WASM;
+export using ::OKBC_OKIR;
+export using ::OKBC_RELAXED_SIMD;
+export using ::OKBC_WIDE_ARITHMETIC;
+export using ::OKBC_NAMES;
+export using ::OKBC_PARTIAL;
+export using ::OKBC_NO_COPIES;
+export using ::OKBC_DONE;
+export using ::OKBC_REFUSED;
+export using ::OKBC_INCOMPLETE;
+
+export namespace okbc {
+
+inline constexpr std::string_view kVersion = "0.1.0";
+
+enum class Target : std::uint8_t {
+    wasm,  // a module as docs/spec/module.md describes it
+    okir,  // the form between, as text
+};
+
+// A part of an image: the functions that begin in it.
+struct Range {
+    std::uint64_t begin{0}, end{0};
+};
+
+// A library the image needs, by the name it is needed by where it states none of its own.
+struct Needed {
+    std::string name;
+    std::span<const std::byte> bytes;
+};
+
+struct Request {
+    std::span<const std::byte> image;
+    std::vector<Needed> needed;  // merged with the image into one module
+    Target target{Target::wasm};
+    wasm::Features features{};
+    std::uint64_t base{0x10000};  // where the image lies in the module's memory
+    std::optional<Range> part;    // translating a part alone is not supported yet
+    bool names{false};            // the image's names of its functions in the module
+    // Whether a program that imports `kal_space_start` can begin a copy of itself. Where not, the
+    // module answers that call with `kal_err_not_supported` and is made as of a program that does
+    // not import it.
+    bool copies{true};
+    // The threads it works on, 0: as many as suit the image and the machine. What is made is the
+    // same whatever their number.
+    std::uint32_t threads{0};
+};
+
+// Why nothing was made: the rule of docs/spec/images.md broken, where there is one, the place and
+// the reason.
+using Refusal = aarch64::Gap;
+// A function that could not be translated, and why; its body in the output traps.
+using Gap = aarch64::Gap;
+
+struct Report {
+    std::vector<Gap> gaps;
+    std::uint32_t functions{0};   // of the image
+    std::uint32_t untold{0};      // of them, those taken to keep the convention without proof
+    std::uint64_t code_bytes{0};  // of its functions
+    std::uint64_t output_bytes{0};
+    std::uint64_t base{0}, end{0}, entry{0};
+};
+
+struct Translation {
+    std::vector<std::byte> output;
+    Report report;
+};
+
+std::expected<Translation, Refusal> translate(const Request& request);
+
+}  // namespace okbc

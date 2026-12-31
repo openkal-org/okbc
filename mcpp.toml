@@ -1,0 +1,26 @@
+# The library is the main package, in src/; the command is a program of its own under apps/.
+[workspace]
+members = ["apps/okbc"]
+
+[package]
+namespace   = "mcpplibs"
+name        = "okbc"
+version     = "0.1.0"
+description = "The openkal binary compiler: a program that is already built, made into the same program for another target, without its source"
+license     = "Apache-2.0"
+authors     = ["mcpplibs"]
+repo        = "https://github.com/openkal-org/okbc"
+
+[build]
+sources  = ["src/**/*.cppm", "src/**/*.cpp"]
+include_dirs = ["include"]
+
+[targets.okbc]
+kind = "lib"
+
+[dependencies]
+# The reader of the image format: its names, its relocations and its note.
+mcpplibs.openkal-ld = { version = "0.10.7", features = ["ledger"] }
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.7"

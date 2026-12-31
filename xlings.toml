@@ -1,0 +1,9 @@
+# The tools okbc is built and tested with: `xlings install' in this directory installs them, and CI does the same.
+# On x86-64 the tests also need an emulator of aarch64 for the programs the translated images are compared with:
+# `xlings install xim:qemu-user-aarch64@7.2.0', which exists for that processor alone, or the system's own.
+[dependencies]
+mcpp = "2026.12.29.2"
+llvm = "22.1.8"        # clang and lld make the images of aarch64 that are translated
+llvm-tools = "22.1.8"  # clang-format
+node = "26.7.0"        # runs the modules
+okrun = "0.10.7"       # runs an image as it is, where the processor is aarch64

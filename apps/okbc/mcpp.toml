@@ -1,0 +1,19 @@
+[package]
+namespace   = "mcpplibs"
+name        = "okbc-cli"
+version     = "0.1.0"
+description = "The command okbc: it reads an image, asks libokbc, writes what it gives and prints the report"
+license     = "Apache-2.0"
+authors     = ["mcpplibs"]
+repo        = "https://github.com/openkal-org/okbc"
+
+[targets.okbc]
+kind = "bin"
+main = "src/main.cpp"
+
+[dependencies]
+mcpplibs.okbc    = { path = "../.." }
+mcpplibs.cmdline = "0.8.0"
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.7"
