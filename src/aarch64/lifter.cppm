@@ -206,7 +206,8 @@ Target target_of(const Context& context,
 Convention convention_of(const Context& context, std::span<const image::Function> functions,
                          std::span<const std::uint64_t> limits, Pool& pool,
                          std::unordered_map<std::uint32_t, std::uint64_t>& used,
-                         std::vector<std::uint32_t>& clobbered);
+                         std::vector<std::uint32_t>& clobbered,
+                         const std::function<void(std::uint32_t, std::uint32_t)>& found);
 
 // Where the addresses of the instructions that are put in lie: past any image's. Each is one of the
 // image's, run in the place of a call or a branch to its function.

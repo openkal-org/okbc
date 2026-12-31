@@ -33,6 +33,8 @@ struct Options {
     std::uint64_t base{0x10000};  // where the image lies in the memory: a multiple of 65536, not 0
     bool copies{true};    // whether the program can begin a copy of itself (`kal_space_start`)
     Pool* pool{nullptr};  // whose threads it works on; none: the caller's alone
+    // Told, as the functions' conventions are found, of how many of how many they are.
+    std::function<void(std::uint32_t done, std::uint32_t all)> found{};
 };
 
 // How a copy of the program is begun, where the image can begin one: the import that does, by its

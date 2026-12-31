@@ -79,6 +79,10 @@ extern "C" int okbc_translate(const okbc_request* asked, const okbc_sink* sink,
         request.needed.push_back(
             {asked->needed[i].name,
              {static_cast<const std::byte*>(asked->needed[i].bytes), asked->needed[i].size}});
+    if (sink && sink->progress)
+        request.progress = [sink](std::uint32_t percent) {
+            sink->progress(percent, sink->context);
+        };
     const auto made = okbc::translate(request);
     if (!made) {
         give(sink, made.error());

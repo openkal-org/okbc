@@ -76,6 +76,9 @@ struct Request {
     // The threads it works on, 0: as many as suit the image and the machine. What is made is the
     // same whatever their number.
     std::uint32_t threads{0};
+    // Told how much of the work is done, in percent, each time it is more, on the thread that
+    // asked. Only a module of WebAssembly is long enough in the making to say so.
+    std::function<void(std::uint32_t percent)> progress;
 };
 
 // Why nothing was made: the rule of docs/spec/images.md broken, where there is one, the place and
