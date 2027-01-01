@@ -93,3 +93,31 @@ UTest Flat__RefusesWhatIsNoImageWithOnePlace{"Flat.RefusesWhatIsNoImageWithOnePl
                                                  expect(given.writes == 0);
                                                  expect(report.functions == 0u);
                                              }};
+
+UTest Flat__SaysHowFarItIs{"Flat.SaysHowFarItIs", tag{"library"}, [] {
+                               const auto image = zlib();
+                               expect(fatal(!image.empty()));
+                               std::vector<okbc_u32> told;
+                               const okbc_sink sink{.context = &told,
+                                                    .place = nullptr,
+                                                    .write = nullptr,
+                                                    .progress = [](okbc_u32 percent,
+                                                                   void* context) {
+                                                        static_cast<std::vector<okbc_u32>*>(context)
+                                                            ->push_back(percent);
+                                                    }};
+                               const okbc_request request{.image = image.data(),
+                                                          .size = image.size(),
+                                                          .target = OKBC_WASM,
+                                                          .features = 0,
+                                                          .flags = 0,
+                                                          .base = 0,
+                                                          .needed = nullptr,
+                                                          .needed_count = 0,
+                                                          .threads = 3};
+                               expect(okbc_translate(&request, &sink, nullptr) == OKBC_DONE);
+                               expect(fatal(told.size() > 10u));
+                               expect(std::ranges::is_sorted(told, std::ranges::less_equal{}) &&
+                                      told.back() == 100u)
+                                   << "each time more, and all of it at the end";
+                           }};

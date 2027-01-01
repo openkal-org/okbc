@@ -9,8 +9,9 @@ using namespace mcpplibs;
 namespace {
 
 std::optional<std::vector<std::byte>> read_file(const std::string& name) {
+    std::error_code none;
     std::ifstream in{name, std::ios::binary | std::ios::ate};
-    if (!in)
+    if (!in || std::filesystem::is_directory(name, none))
         return std::nullopt;
     std::vector<std::byte> bytes(static_cast<std::size_t>(in.tellg()));
     in.seekg(0);
@@ -45,6 +46,13 @@ void take_missing(const okbc_place* place, void* context) {
 void take_output(const void* bytes, okbc_size size, void* context) {
     const auto at = static_cast<const std::byte*>(bytes);
     static_cast<Given*>(context)->output.assign(at, at + size);
+}
+
+// Over itself, on one line that is gone at the end.
+void show_progress(okbc_u32 percent, void*) {
+    std::print(std::cerr, "{}",
+               percent < 100 ? std::format("\rokbc: {}%", percent) : "\r          \r");
+    std::cerr.flush();
 }
 
 int write_output(const std::string& output, std::span<const std::byte> bytes) {
@@ -156,7 +164,10 @@ int translate(const cmdline::ParsedArgs& asked) {
     }
 
     Given given;
-    const okbc_sink sink{.context = &given, .place = take_place, .write = take_output};
+    const okbc_sink sink{.context = &given,
+                         .place = take_place,
+                         .write = take_output,
+                         .progress = asked.is_flag_set("progress") ? show_progress : nullptr};
     okbc_report report{};
     const auto came = okbc_translate(&request, &sink, &report);
     if (came == OKBC_REFUSED) {
@@ -222,6 +233,7 @@ int main(int argc, char* argv[]) {
             "the threads to work on; what is written does not depend on it (as many as suit)"))
         .option(cmdline::Option("places").help(
             "list also the places that trap because only an absent extension reaches them"))
+        .option(cmdline::Option("progress").help("show how much of the work is done, in percent"))
         .option(cmdline::Option("quiet").help("say nothing where the output is written"))
         .option(cmdline::Option("feature")
                     .takes_value()

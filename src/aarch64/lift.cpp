@@ -455,7 +455,7 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
     Pool alone{1};
     state->convention =
         convention_of(context, functions, state->limits, options.pool ? *options.pool : alone,
-                      state->used, state->clobbered);
+                      state->used, state->clobbered, options.found);
     context.convention = &state->convention;
     for (std::uint32_t k = 0; k < thunks; ++k) {
         const auto& imported = image.imports[state->function_imports[k]];

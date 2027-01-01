@@ -44,6 +44,34 @@ std::expected<Translation, Refusal> to_okir(const image::Image& image, const Req
     return out;
 }
 
+// Says how far a translation is, by how its time goes on a large image: a quarter for the
+// conventions, a quarter for the first reading, the rest for the second and the writing.
+class Progress {
+public:
+    explicit Progress(const std::function<void(std::uint32_t)>& told) : told_{told} {}
+    void found(std::uint32_t done, std::uint32_t all) {
+        reached(kFound * done / all);
+    }
+    void read(std::uint32_t done, std::uint32_t all) {
+        reached(kFound + (kRead - kFound) * done / all);
+    }
+    void written(std::uint32_t done, std::uint32_t all) {
+        reached(kRead + (100 - kRead) * done / all);
+    }
+private:
+    static constexpr std::uint64_t kFound = 25, kRead = 50;
+
+    void reached(std::uint64_t percent) {
+        if (!told_ || percent <= last_)
+            return;
+        last_ = percent;
+        told_(static_cast<std::uint32_t>(percent));
+    }
+
+    const std::function<void(std::uint32_t)>& told_;
+    std::uint64_t last_{0};
+};
+
 std::expected<Translation, Refusal> to_wasm(const image::Image& image,
                                             const std::array<std::uint8_t, 32>& digest,
                                             const Request& request) {
@@ -51,9 +79,14 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
     for (const auto& range : image.code)
         code += range.end - range.begin;
     Pool pool{threads_for(request.threads, code)};
+    Progress progress{request.progress};
     const auto lifting =
-        aarch64::Lifting::of(image,
-                             {.base = request.base, .copies = request.copies, .pool = &pool});
+        aarch64::Lifting::of(image, {.base = request.base,
+                                     .copies = request.copies,
+                                     .pool = &pool,
+                                     .found = [&](std::uint32_t done, std::uint32_t all) {
+                                         progress.found(done, all);
+                                     }});
     if (!lifting)
         return std::unexpected(lifting.error());
     const auto& decoded = lifting->declared();  // as the decoder's functions call one another
@@ -100,6 +133,7 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
             instructions.append_range(first.read.instructions);
             out.report.gaps.append_range(first.read.gaps);
             summaries[f] = std::move(first.summary);
+            progress.read(f + 1, count);
             return true;
         });
     if (refused)
@@ -176,13 +210,14 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
                 return std::unexpected(wrong(made.error(), 0));
             return std::move(*made);
         },
-        [&](std::uint32_t, Second made) {
+        [&](std::uint32_t f, Second made) {
             if (!made) {
                 refused = std::move(made.error());
                 return false;
             }
             if (const auto done = writing.take(std::move(*made)); !done)
                 refused = wrong(done.error(), 0);
+            progress.written(f + 1, count);
             return !refused;
         });
     if (refused)

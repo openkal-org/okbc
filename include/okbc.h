@@ -85,13 +85,15 @@ struct okbc_report {
     okbc_u64 base, end, entry; /* of the image as it lies in the module's memory */
 };
 
-/* What a translation gives, to whoever asked for it. Either function may be null. `place' is called
+/* What a translation gives, to whoever asked for it. Any function may be null. `place' is called
  * once for each place, the extensions' after the others, then `write' once with the whole output.
- */
+ * Before them `progress' is told how much of the work is done, in percent, each time it is more:
+ * where a module of WebAssembly is made, on the thread that asked. */
 struct okbc_sink {
     void* context;
     void (*place)(const struct okbc_place* place, void* context);
     void (*write)(const void* bytes, okbc_size size, void* context);
+    void (*progress)(okbc_u32 percent, void* context);
 };
 
 /* Returns OKBC_DONE, OKBC_REFUSED or OKBC_INCOMPLETE. `report' may be null; where the image is

@@ -414,13 +414,15 @@ public:
     Analysis(const Context& context, std::span<const image::Function> functions,
              std::span<const std::uint64_t> limits, Pool& pool,
              std::unordered_map<std::uint32_t, std::uint64_t>& used,
-             std::vector<std::uint32_t>& clobbered)
+             std::vector<std::uint32_t>& clobbered,
+             const std::function<void(std::uint32_t, std::uint32_t)>& found)
         : context_{context},
           functions_{functions},
           limits_{limits},
           pool_{pool},
           used_{used},
           clobbered_{clobbered},
+          found_{found},
           buffers_(pool.size()) {}
 
     Convention run() {
@@ -1141,6 +1143,7 @@ private:
         for (const auto f : order)
             turns[level[f]].push_back(f);
         std::vector<std::vector<std::pair<std::uint32_t, Registers>>> passed(count);
+        std::uint32_t ran = 0;  // of them, each once before any is run again
         for (bool again = true; again;) {
             again = false;
             for (std::uint32_t at = 0; at < levels; ++at) {
@@ -1165,6 +1168,9 @@ private:
                             again = again || level[caller] <= at;
                         }
                 }
+                ran += static_cast<std::uint32_t>(turn.size());
+                if (found_ && ran <= count)
+                    found_(ran, count);
             }
         }
         pass_on(passed, order);
@@ -1437,6 +1443,7 @@ private:
     std::unordered_map<std::uint32_t, Step> steps_;  // of each instruction word
     std::unordered_map<std::uint32_t, std::uint64_t>& used_;
     std::vector<std::uint32_t>& clobbered_;
+    const std::function<void(std::uint32_t, std::uint32_t)>& found_;
     Convention out_;
 };
 
@@ -1458,8 +1465,9 @@ bool Convention::sets_scratch(std::uint32_t function) const {
 Convention convention_of(const Context& context, std::span<const image::Function> functions,
                          std::span<const std::uint64_t> limits, Pool& pool,
                          std::unordered_map<std::uint32_t, std::uint64_t>& used,
-                         std::vector<std::uint32_t>& clobbered) {
-    return Analysis{context, functions, limits, pool, used, clobbered}.run();
+                         std::vector<std::uint32_t>& clobbered,
+                         const std::function<void(std::uint32_t, std::uint32_t)>& found) {
+    return Analysis{context, functions, limits, pool, used, clobbered, found}.run();
 }
 
 }  // namespace okbc::aarch64

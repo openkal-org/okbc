@@ -95,7 +95,7 @@ public:
         if (f_.resumes.empty()) {
             if (records)
                 code_.op({0x06, 0x40});
-            tree(0);
+            blocks();
             if (records) {
                 code_.byte(0x00);
                 record();
@@ -103,7 +103,7 @@ public:
             }
         } else {  // loop { try { the body } catch { come back into it, or throw on } }
             code_.op({0x03, 0x40, 0x06, 0x40});
-            tree(0);
+            blocks();
             code_.byte(0x00);
             handler();
             if (records)
@@ -1084,27 +1084,57 @@ private:
         Block target;
     };
 
-    void tree(Block x) {
-        if (header_[x]) {
-            code_.op({0x03, 0x40});
-            frames_.push_back({Frame::loop, x});
-            within(x, 0);
-            frames_.pop_back();
-            code_.byte(0x0b);
-        } else {
-            within(x, 0);
+    // What is written once what is being written is done. It is a list, and no calls within calls:
+    // a function may be thousands of blocks deep, and the stack of a thread is not.
+    struct Step {
+        enum Kind : std::uint8_t { tree, otherwise, close } kind;
+        Block block{kNone};
+    };
+
+    // All blocks, each within those that lead to it.
+    void blocks() {
+        steps_.push_back({Step::tree, 0});
+        while (!steps_.empty()) {
+            const Step step = steps_.back();
+            steps_.pop_back();
+            switch (step.kind) {
+                case Step::tree:
+                    tree(step.block);
+                    break;
+                case Step::otherwise:
+                    {
+                        const auto& edge = f_.edges_of(f_.blocks[step.block])[1];
+                        code_.byte(0x05);
+                        copies(edge);
+                        go(step.block, edge.to, false);
+                        break;
+                    }
+                case Step::close:
+                    close();
+                    break;
+            }
         }
     }
-    void within(Block x, std::size_t k) {
-        const auto& ys = children_[x];
-        if (k < ys.size()) {
-            code_.op({0x02, 0x40});
-            frames_.push_back({Frame::block, ys[k]});
-            within(x, k + 1);
-            frames_.pop_back();
-            code_.byte(0x0b);
-            tree(ys[k]);
-            return;
+    void open(std::uint8_t what, Frame frame) {
+        code_.op({what, 0x40});
+        frames_.push_back(frame);
+    }
+    void close() {
+        frames_.pop_back();
+        code_.byte(0x0b);
+    }
+
+    // A block, within one that is open for each child that is gone to by a branch; the child
+    // follows where that one closes.
+    void tree(Block x) {
+        if (header_[x]) {
+            open(0x03, {Frame::loop, x});
+            steps_.push_back({Step::close});
+        }
+        for (const Block child : children_[x]) {
+            open(0x02, {Frame::block, child});
+            steps_.push_back({Step::tree, child});
+            steps_.push_back({Step::close});
         }
         const auto instructions = f_.instructions_of(f_.blocks[x]);
         for (std::size_t i = 0; i < instructions.size();)
@@ -1176,21 +1206,13 @@ private:
     }
     void go(Block from, Block to, bool explicit_branch) {
         if (!jumps(from, to))
-            return tree(to);
+            return steps_.push_back({Step::tree, to});
         if (!explicit_branch && falls(from, to))
             return;
         code_.byte(0x0c), code_.u(depth_of(from, to));
     }
     void branch_if(Block from, Block to) {
         code_.byte(0x0d), code_.u(depth_of(from, to));
-    }
-    void open_if() {
-        code_.op({0x04, 0x40});
-        frames_.push_back({Frame::within_if, kNone});
-    }
-    void close_if() {
-        frames_.pop_back();
-        code_.byte(0x0b);
     }
 
     void finish(Block x) {
@@ -1228,29 +1250,27 @@ private:
                         go(x, then.to, false);
                     } else if (then_jumps) {
                         condition(body.on, false);
-                        open_if();
+                        open(0x04, {Frame::within_if, kNone});
                         copies(then);
                         go(x, then.to, true);
-                        close_if();
+                        close();
                         copies(otherwise);
                         go(x, otherwise.to, false);
                     } else if (else_jumps) {
                         condition(body.on, true);
-                        open_if();
+                        open(0x04, {Frame::within_if, kNone});
                         copies(otherwise);
                         go(x, otherwise.to, true);
-                        close_if();
+                        close();
                         copies(then);
                         go(x, then.to, false);
                     } else {
                         condition(body.on, false);
-                        open_if();
+                        open(0x04, {Frame::within_if, kNone});
                         copies(then);
+                        steps_.push_back({Step::close});
+                        steps_.push_back({Step::otherwise, x});
                         go(x, then.to, false);
-                        code_.byte(0x05);
-                        copies(otherwise);
-                        go(x, otherwise.to, false);
-                        close_if();
                     }
                     break;
                 }
@@ -1335,6 +1355,7 @@ private:
         caught_at_;  // where `return`s stand, and where a catch has taken what it caught
     std::vector<std::uint32_t> records_;
     std::vector<Frame> frames_;
+    std::vector<Step> steps_;
     std::size_t set_at_{0}, set_end_{std::string::npos};  // of the last `local.set` written
     std::uint32_t set_local_{0};
 };

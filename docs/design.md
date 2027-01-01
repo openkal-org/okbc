@@ -38,14 +38,15 @@ The command is a thin layer over the C interface:
 
 ```
 okbc <image> [--to wasm|okir] [-o FILE] [--partial] [--names] [--no-copies] [--places] [--quiet]
-             [--threads N] [--feature relaxed-simd|wide-arithmetic]
+             [--progress] [--threads N] [--feature relaxed-simd|wide-arithmetic]
 ```
 
 A function that cannot be translated traps at the place, and the command lists each with its reason; it writes no
 output while there is one unless `--partial` is given. A trap that only an instruction of an extension the host does
 not offer can reach (SVE, SME, MTE) does not hold the output back; the command counts such places in its summary line
 and lists them under `--places`. `--quiet` leaves out the report where the output is written; what stops the output is
-said either way.
+said either way. `--progress` shows how much of the work is done, in percent, on one line of the error stream that is
+written over and gone at the end; the interface says the same by `progress` of its sink.
 
 ## A front end for programs of Linux
 
@@ -107,7 +108,9 @@ cannot be made the work goes on with those there are. What is done at once write
 together is taken in the functions' order: where what a function keeps in the memory lies is summed once those before
 it are read, and the module's table of types holds its signatures before the first body is written. The conventions
 are found level by level of the calls, the functions of one level at once on what was found before it. A thread holds
-one function at a time, and at most 512 finished ones wait their turn.
+one function at a time, and at most 512 finished ones wait their turn. No function takes more of a thread's stack for
+having more blocks: its blocks are written from a list of what is to be written next. The largest image translated so
+far, of 28,228 functions, takes less than 128 KB of it.
 
 ## Parts
 
