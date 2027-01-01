@@ -173,6 +173,12 @@ std::expected<Image, Refusal> merge(Image whole, std::vector<Image> libraries) {
             whole.exports.push_back({each.name, each.address + shift});
         for (const auto& [address, name] : library.names)
             whole.names.try_emplace(address + shift, name);
+        for (auto each : library.systems) {
+            each.image.begin += shift, each.image.end += shift;
+            for (auto* address : {&each.find, &each.leave, &each.own, &each.named})
+                *address += *address ? shift : 0;
+            whole.systems.push_back(each);
+        }
         whole.openkal = whole.openkal && library.openkal;
         whole.libraries.push_back({library.soname, shift, library.digest});
     }

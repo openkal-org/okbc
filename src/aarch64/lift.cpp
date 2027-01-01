@@ -237,6 +237,40 @@ Saves saves_registers(const image::Image& image, const image::Function& function
     return {links && reads_sp, links && reads_sp && second};
 }
 
+// Of a function that hands its own return address on to one that saves its registers, as musl's
+// `sigsetjmp` does (it stores x30 through x0, makes no frame, calls `setjmp` and takes x30 back
+// from the memory): what stands behind that call, one run of instructions to its return or to a
+// branch.
+std::optional<image::Range> behind_saving(const Context& context, const image::Function& function,
+                                          std::uint64_t end) {
+    constexpr std::uint32_t kStore = 0xf900001e, kLoad = 0xf940001e;  // STR, LDR x30, [xN, #n]
+    bool stored = false, loaded = false;
+    std::uint64_t begin = 0;
+    for (auto at = function.address; at + 4 <= end; at += 4) {
+        const auto word = context.word_at(at);
+        const auto flow = flow_of(word, at);
+        if (moves_sp(word))
+            return std::nullopt;
+        if (!begin) {
+            stored = stored || (word & 0xffc003ff) == kStore;
+            if (flow.kind != Flow::call)
+                continue;
+            const auto target = target_of(context, flow.target);
+            if (!stored || target.imported || !context.saving.contains(target.callee))
+                return std::nullopt;
+            begin = at + 4;
+        } else if (flow.kind == Flow::next) {
+            loaded = loaded || (word & 0xffc0001f) == kLoad;
+        } else {
+            const bool out =
+                flow.kind == Flow::leave ||
+                (flow.kind == Flow::jump && target_of(context, flow.target).callee != ir::kNone);
+            return loaded && out ? std::optional{image::Range{begin, at + 4}} : std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
 // Where functions begin: what the image records, and where a direct call or jump in one of them
 // goes that lies in none (a function written in assembly may have no record). A stub of the
 // procedure linkage table is none.
@@ -333,6 +367,7 @@ struct Lifting::State {
     Context context;
     Convention convention;                                  // what of it they keep
     std::vector<std::uint64_t> pointed;                     // `Context::pointed`
+    std::vector<std::uint64_t> referred;                    // `Context::referred`
     std::unordered_map<std::uint32_t, std::uint64_t> used;  // `Context::used`
     std::vector<std::uint32_t> clobbered;                   // `Context::clobbered`
     // Of each function, the reading of its jumps through registers: made where it is first lifted,
@@ -421,12 +456,24 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
         context.function_at[functions[i].address] = i;
     for (const auto& each : image.pointers)
         context.pointer_at[each.at] = &each;
+    for (std::uint32_t i = 0; i < image.systems.size(); ++i)
+        if (image.systems[i].find) {
+            const auto found = context.function_at.find(image.systems[i].find);
+            if (found == context.function_at.end())
+                return refuse("T-8", image.systems[i].find,
+                              "the function that finds a thread's variables is not recorded");
+            context.area_found_by[found->second] = i;
+        }
+    if (image.systems.size() > ir::word::most - ir::word::areas)
+        return refuse("T-8", 0, "more libraries have variables of threads than can be told apart");
     context.callee_of_import.assign(image.imports.size(), ir::kNone);
     for (std::uint32_t k = 0; k < thunks; ++k) {
         const auto& imported = image.imports[state->function_imports[k]];
         const bool own = answered_here(image, options.binds, imported.name);
         context.callee_of_import[state->function_imports[k]] =
             own ? count + k : context.first_import + k;
+        if (!own && k < asked && imported.name == "kal_time_monotonic")
+            context.clock = context.first_import + k;
     }
     for (std::uint32_t k = 0; k < bound; ++k) {
         context.callee_of_import[state->bound[k]] = context.first_bound + k;
@@ -486,6 +533,12 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
             context.saving.insert(i);
             context.frames = context.frames || saves.all;
         }
+    std::vector<std::uint32_t> handing_on;
+    for (std::uint32_t i = 0; i < count; ++i)
+        if (!context.saving.contains(i))
+            if (const auto rest = behind_saving(context, functions[i], state->limits[i]))
+                handing_on.push_back(i), context.behind.push_back(*rest);
+    context.saving.insert_range(handing_on);
     if (context.copies)
         context.leads = leading(context, functions, state->limits);
 
@@ -520,6 +573,16 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
     }
     std::ranges::sort(state->pointed);
     context.pointed = state->pointed;
+    for (const auto& range : image.code)
+        for (auto at = (range.begin + 3) / 4 * 4; at + 8 <= range.end; at += 4) {
+            const auto page = context.word_at(at), add = context.word_at(at + 4);
+            const auto reg = page & 0x1f;
+            if ((page & 0x9f000000) == 0x90000000 &&
+                (add & 0xffc003ff) == (0x91000000 | reg << 5 | reg))
+                state->referred.push_back(page_of(page, at) + (add >> 10 & 0xfff));
+        }
+    std::ranges::sort(state->referred);
+    context.referred = state->referred;
     context.used = &state->used;
     context.clobbered = &state->clobbered;
     Pool alone{1};

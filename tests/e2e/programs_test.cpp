@@ -263,6 +263,7 @@ std::expected<std::vector<char>, std::string> pieces_refused() {
                                          file("pieces", "cases.c"),
                                          file("pieces", "pieces.s"),
                                          file("pieces", "handed.s"),
+                                         file("pieces", "behind.s"),
                                          file("pieces", "refused.s")},
                                 .cwd = there,
                                 .timeout = std::chrono::minutes{2}});
@@ -369,7 +370,7 @@ void images_run_as_they_are() {
         std::string_view driver{kDriver};
     };
     for (const auto& [what, sources, flags, driver] :
-         {Case{"jumps", {"cases.c", "jump.s"}, {}},
+         {Case{"jumps", {"cases.c", "jump.s", "mask.s"}, {}},
           Case{"crypto", {"cases.c"}, {"-march=armv8.2-a+aes+sha2+sha3"}},
           Case{"deep", {"cases.c", "../jumps/jump.s"}, {"-fno-optimize-sibling-calls"}, kNarrow},
           Case{"copy", {"cases.c", "handed.s", "../jumps/jump.s"}, {}, kCopying}}) {
@@ -395,7 +396,7 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
     "Programs.PrintWhatTheProcessorMakesThemPrint", tag{"translate"}, [] {
         "setjmp, a table of places, last calls and 16 bytes as one"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                const auto printed = both_ways("jumps", {"cases.c", "jump.s"});
+                const auto printed = both_ways("jumps", {"cases.c", "jump.s", "mask.s"});
                 expect(fatal(printed.has_value())) << (printed ? "" : printed.error());
                 expect(printed->gaps == 0u) << printed->gaps << " places are not translated";
                 expect(fatal(printed->processor.contains("two-places"))) << printed->processor;
@@ -406,7 +407,7 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
 
         "the same built without optimisation, where what a switch is upon lies in the frame"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                const auto printed = both_ways("jumps", {"cases.c", "jump.s"}, {"-O0"});
+                const auto printed = both_ways("jumps", {"cases.c", "jump.s", "mask.s"}, {"-O0"});
                 expect(fatal(printed.has_value())) << (printed ? "" : printed.error());
                 expect(printed->gaps == 0u) << printed->gaps << " places are not translated";
                 expect(fatal(printed->processor.contains("twice"))) << printed->processor;
@@ -483,7 +484,8 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
 
         "setjmp and calls handed on in a program that can begin a copy of itself"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                const auto jumps = both_ways("jumps", {"cases.c", "jump.s"}, {"-DCAN_COPY"});
+                const auto jumps =
+                    both_ways("jumps", {"cases.c", "jump.s", "mask.s"}, {"-DCAN_COPY"});
                 expect(fatal(jumps.has_value())) << (jumps ? "" : jumps.error());
                 expect(jumps->gaps == 0u) << jumps->gaps << " places are not translated";
                 expect(jumps->translated == jumps->processor)
@@ -503,11 +505,11 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
 
         "functions that keep no calling convention are put into their callers, or handed every register"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                runs_as_it_did(both_ways("pieces", {"cases.c", "pieces.s", "handed.s"},
+                runs_as_it_did(both_ways("pieces", {"cases.c", "pieces.s", "handed.s", "behind.s"},
                                          {"-Oz", "-mllvm", "-enable-machine-outliner=always",
                                           "-fstack-protector-all"},
                                          kCopying));
-                runs_as_it_did(both_ways("pieces", {"cases.c", "pieces.s", "handed.s"},
+                runs_as_it_did(both_ways("pieces", {"cases.c", "pieces.s", "handed.s", "behind.s"},
                                          {"-Os", "-moutline"}, kCopying));
             };
 

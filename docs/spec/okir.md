@@ -15,7 +15,8 @@ reads it, and it changes without notice. It is stated here because every back en
 
 There are no flags. A register is a variable while a decoder writes it (`get`, `set`) and a value after; a write of 32
 bits is an `i32`, widened where 64 are read. A comparison is made where its answer is used. What a task keeps besides
-its memory is numbered words (`slot.get`, `slot.set`); word 0 is the thread's.
+its memory is numbered words (`slot.get`, `slot.set`); word 0 is the thread's, and from word 15 on are the addresses of
+what the thread has of each image's variables, 0 where that was not asked for yet.
 
 A constant may be none (`extra` 1): what a register holds that nothing was written to. Any bits will do for it: a store
 of it is left out, and an edge does not write it.

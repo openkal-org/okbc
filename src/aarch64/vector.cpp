@@ -128,7 +128,7 @@ bool Lifter::vector_immediate(std::uint32_t word) {
     const bool q = bit(word, 30), other = bit(word, 29);
     const auto cmode = field(word, 15, 12), rd = field(word, 4, 0);
     if (bit(word, 11))
-        return fail("a half-precision immediate");
+        return fail("X: an instruction of half precision");
     const std::uint64_t eight = field(word, 18, 16) << 5 | field(word, 9, 5);
     const auto twice = [](std::uint64_t value) { return value | value << 32; };
     std::uint64_t pattern = 0;
@@ -989,9 +989,20 @@ bool Lifter::vector_two(std::uint32_t word) {
                 return true;
             case 22:
                 {  // FCVTN, FCVTXN: two doubles to two singles
-                    if (high || !(size & 1))
-                        return fail("a conversion that is not read");
+                    if (high || (!(size & 1) && (u || scalar)))
+                        return fail("no such instruction");
                     Value out = zero_vector();
+                    if (!(size & 1)) {  // FCVTN: four singles to four halves
+                        for (int i = 0; i < 4; ++i)
+                            out = with_lane(out, i, 2,
+                                            to_half(build_.make(Op::bitcast, Type::f32,
+                                                                {lane_of(a, i, 4)})));
+                        if (q)
+                            set_v(rd, upper_half_into(v(rd), out));
+                        else
+                            finish(rd, out, 8);
+                        return true;
+                    }
                     if (!u && !scalar) {
                         out = build_.make(Op::f_demote, Type::v128, {a}, 0, 4);
                     } else {
@@ -1013,8 +1024,17 @@ bool Lifter::vector_two(std::uint32_t word) {
                 }
             case 23:
                 {  // FCVTL: two singles to two doubles
-                    if (u || high || !(size & 1))
-                        return fail("a conversion that is not read");
+                    if (u || high)
+                        return fail("no such instruction");
+                    if (!(size & 1)) {  // four halves to four singles
+                        Value out = zero_vector();
+                        for (int i = 0; i < 4; ++i)
+                            out = with_lane(out, i, 4,
+                                            build_.make(Op::bitcast, Type::i32,
+                                                        {from_half(lane_of(a, q ? i + 4 : i, 2))}));
+                        set_v(rd, out);
+                        return true;
+                    }
                     const auto from = q ? build_.shuffle(a, a,
                                                          {8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10,
                                                           11, 12, 13, 14, 15})
@@ -1336,7 +1356,7 @@ bool Lifter::vector_element(std::uint32_t word) {
     }
     if (floating) {
         if (size < 2)
-            return fail("a half-precision instruction");
+            return fail("X: an instruction of half precision");
         lane = size == 2 ? 4 : 8;
         rm |= m << 4;
         if (size == 2)

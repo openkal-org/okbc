@@ -26,6 +26,10 @@ inline constexpr std::int64_t frame = 12, link = 13;  // x29 and x30, as a call 
 inline constexpr std::int64_t resume =
     14;  // the record the next activation is made anew from, or 0
 inline constexpr std::uint32_t plain = 14, with_resumption = 15;  // how many there are
+// From here on, where the image has such: what the task has of the variables of threads of each
+// image, or 0 where that is not known.
+inline constexpr std::int64_t areas = with_resumption;
+inline constexpr std::int64_t most = 1024;
 }  // namespace word
 
 // Words among the first 65536 bytes of the memory, where nothing of an image lies, that every

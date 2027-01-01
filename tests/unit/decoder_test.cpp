@@ -75,16 +75,25 @@ std::vector<State> states(std::size_t count) {
                                                   0x8000000000000000,
                                                   0xffffffffffffffff,
                                                   0xfffffffffffffffe};
-    constexpr std::array<std::uint32_t, 14> singles{0x00000000, 0x80000000, 0x3f800000, 0xbf800000,
+    // The later ones are about what half precision can hold: its most, halfway to the next, its
+    // least with a leading digit, its least, half of that.
+    constexpr std::array<std::uint32_t, 26> singles{0x00000000, 0x80000000, 0x3f800000, 0xbf800000,
                                                     0x40200000, 0x7f800000, 0xff800000, 0x7fc00000,
                                                     0x00000001, 0x7f7fffff, 0x4f000000, 0xcf000001,
-                                                    0x3effffff, 0x80800000};
-    constexpr std::array<std::uint64_t, 12> doubles{0x0000000000000000, 0x8000000000000000,
+                                                    0x3effffff, 0x80800000, 0x477fe000, 0x477fefff,
+                                                    0x477ff000, 0xc7800000, 0x38800000, 0x387fe000,
+                                                    0x387ff000, 0x33800000, 0x33000000, 0x33000001,
+                                                    0x33c00000, 0x3f801000};
+    constexpr std::array<std::uint64_t, 20> doubles{0x0000000000000000, 0x8000000000000000,
                                                     0x3ff0000000000000, 0xc004000000000000,
                                                     0x7ff0000000000000, 0xfff0000000000000,
                                                     0x7ff8000000000000, 0x0000000000000001,
                                                     0x7fefffffffffffff, 0x43e0000000000000,
-                                                    0xc3e0000000000001, 0x3fdfffffffffffff};
+                                                    0xc3e0000000000001, 0x3fdfffffffffffff,
+                                                    0x40effc0000000000, 0x40effdffffffffff,
+                                                    0x40effe0000000000, 0x3f10000000000000,
+                                                    0x3e70000000000000, 0x3e60000000000000,
+                                                    0x3e60000000000001, 0x3ff0020000000000};
     const auto pick = [&](const auto& from) { return from[random() % from.size()]; };
     const auto word = [&]() -> std::uint64_t {
         switch (random() % 4) {

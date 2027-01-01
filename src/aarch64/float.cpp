@@ -1,4 +1,4 @@
-// The scalar floating-point instructions: single and double. Half precision is not read.
+// The scalar floating-point instructions: single and double, and the conversions from and to half.
 module okbc.aarch64;
 
 import std;
@@ -52,6 +52,68 @@ Value Lifter::to_odd(Value value) {
     return two(Op::bit_or, bits, inexact);
 }
 
+Value Lifter::from_half(Value bits) {
+    const auto at = [&](std::int64_t value) { return i32(value); };
+    const auto number = [&](Value of) { return build_.make(Op::bitcast, Type::f32, {of}); };
+    constexpr std::int64_t kExponent = 0x0f800000;       // of a half, as it lies in a single
+    constexpr std::int64_t kFurther = (127 - 15) << 23;  // from its bias to a single's
+    const auto shifted = shift_by(Op::shl, two(Op::bit_and, bits, at(0x7fff)), 13);
+    const auto exponent = two(Op::bit_and, shifted, at(kExponent));
+    const auto usual = two(Op::add, shifted, at(kFurther));
+    // An infinity, and what is no number: the highest bit of its fraction is set, as of any result.
+    const auto is_none = compare(Op::lt_u, at(kExponent), shifted);
+    const auto endless =
+        two(Op::bit_or, two(Op::add, usual, at(kFurther)), select(is_none, at(0x00400000), at(0)));
+    // One without the leading digit: counted as a whole number of the least step.
+    const auto least = build_.make(Op::bitcast, Type::i32,
+                                   {build_.make(Op::f_sub, Type::f32,
+                                                {number(two(Op::add, usual, at(1 << 23))),
+                                                 number(at(113 << 23))})});
+    const auto made = select(compare(Op::eq, exponent, at(kExponent)), endless,
+                             select(compare(Op::eq, exponent, at(0)), least, usual));
+    const auto sign = shift_by(Op::shl, two(Op::bit_and, bits, at(0x8000)), 16);
+    return number(two(Op::bit_or, made, sign));
+}
+
+Value Lifter::to_half(Value value) {
+    const bool single = build_.type_of(value) == Type::f32;
+    const auto type = single ? Type::i32 : Type::i64;
+    const int fraction = single ? 23 : 52, bias = single ? 127 : 1023, width = single ? 32 : 64,
+              dropped = fraction - 10;
+    const auto at = [&](std::int64_t of) { return build_.constant(type, of); };
+    const auto power = [&](std::int64_t exponent) { return at(exponent << fraction); };
+    const auto number = [&](Value of) {
+        return build_.make(Op::bitcast, build_.type_of(value), {of});
+    };
+    const auto bits = build_.make(Op::bitcast, type, {value});
+    const auto size = two(Op::bit_and, bits, at(single ? 0x7fffffff : 0x7fffffffffffffff));
+    const auto none =
+        two(Op::bit_or, two(Op::bit_and, shift_by(Op::shr_u, size, dropped), at(0x3ff)),
+            at(0x7e00));
+    // Below the least with a leading digit: added to a power of two whose last digit is the least
+    // step of a half, so that the sum is rounded as it is to be.
+    const auto whole = power(bias + fraction - 24);
+    const auto small = two(Op::sub,
+                           build_.make(Op::bitcast, type,
+                                       {build_.make(Op::f_add, build_.type_of(value),
+                                                    {number(size), number(whole)})}),
+                           whole);
+    const auto odd = two(Op::bit_and, shift_by(Op::shr_u, size, dropped), at(1));
+    const auto rounded = two(Op::add,
+                             two(Op::add, size,
+                                 at(((std::int64_t{15} - bias) * (std::int64_t{1} << fraction)) +
+                                    (std::int64_t{1} << (dropped - 1)) - 1)),
+                             odd);
+    const auto usual = shift_by(Op::shr_u, rounded, dropped);
+    const auto made =
+        select(compare(Op::lt_u, power(2 * bias + 1), size), none,
+               select(compare(Op::le_u, power(bias + 16), size), at(0x7c00),
+                      select(compare(Op::lt_u, size, power(bias - 14)), small, usual)));
+    const auto sign = two(Op::bit_and, shift_by(Op::shr_u, bits, width - 16), at(0x8000));
+    const auto both = two(Op::bit_or, made, sign);
+    return single ? both : trunc(both);
+}
+
 bool Lifter::scalar_float(std::uint32_t word) {
     const bool sf = bit(word, 31);
     const auto ptype = field(word, 23, 22), rd = field(word, 4, 0), rn = field(word, 9, 5),
@@ -82,7 +144,7 @@ bool Lifter::scalar_float(std::uint32_t word) {
         const auto rmode = field(word, 20, 19), opcode = field(word, 18, 16),
                    scale = field(word, 15, 10);
         if (ptype > 1 || (!sf && scale < 32))
-            return fail("a half-precision instruction or no such instruction");
+            return fail(ptype > 1 ? "X: an instruction of half precision" : "no such instruction");
         const double factor = std::ldexp(1.0, static_cast<int>(64 - scale));
         if (rmode == 0 && (opcode == 2 || opcode == 3)) {  // SCVTF, UCVTF
             const auto whole =
@@ -110,7 +172,7 @@ bool Lifter::scalar_float(std::uint32_t word) {
             return true;
         }
         if (ptype == 3)
-            return fail("a half-precision instruction");
+            return fail("X: an instruction of half precision");
         if (!sf && ptype == 1 && rmode == 3 &&
             opcode == 6) {  // FJCVTZS: a double to 32 bits as JavaScript converts it
             const auto value = in(rn);
@@ -168,7 +230,7 @@ bool Lifter::scalar_float(std::uint32_t word) {
         return fail("no such instruction");
     if ((word & 0xff000000) == 0x1f000000) {  // FMADD, FMSUB, FNMADD, FNMSUB
         if (ptype > 1)
-            return fail("a half-precision instruction");
+            return fail("X: an instruction of half precision");
         const bool negates = bit(word, 21), subtracts = bit(word, 15);
         const auto ra = field(word, 14, 10);
         auto first = in(rn), third = in(ra);
@@ -180,11 +242,15 @@ bool Lifter::scalar_float(std::uint32_t word) {
         set_scalar(rd, build_.make(Op::f_fma, type, {first, second, third}));
         return true;
     }
-    if (ptype > 1) {
-        // FCVT from half precision is the one instruction of it that code without half types still
-        // meets; not read.
-        return fail("a half-precision instruction");
+    // FCVT from half precision: every processor has it, and its way back, and the arithmetic in
+    // half precision is an extension.
+    if ((word & 0xffff7c00) == 0x1ee24000) {
+        const auto made = from_half(scalar(rn, 2, false));
+        set_scalar(rd, bit(word, 15) ? build_.make(Op::f_promote, Type::f64, {made}) : made);
+        return true;
     }
+    if (ptype > 1)
+        return fail("X: an instruction of half precision");
     if ((word & 0xff207c00) == 0x1e204000) {  // one source
         const auto opcode = field(word, 20, 15);
         const auto value = in(rn);
@@ -210,6 +276,9 @@ bool Lifter::scalar_float(std::uint32_t word) {
                 if (!single)
                     return fail("no such instruction");
                 set_scalar(rd, build_.make(Op::f_promote, Type::f64, {value}));
+                return true;
+            case 7:
+                set_scalar(rd, to_half(value));
                 return true;
             case 8:
                 set_scalar(rd, f1(Op::f_nearest, value));

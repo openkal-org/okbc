@@ -392,12 +392,12 @@ private:
                            ? ""
                            : "a variable there is, and a value it takes";
             case Op::slot_get:
-                return takes(0) && result() && each.immediate >= 0 && each.immediate < 64
+                return takes(0) && result() && each.immediate >= 0 && each.immediate < word::most
                            ? ""
                            : "a word";
             case Op::slot_set:
                 return takes(1) && nothing() && type_at(0) == each.type && each.immediate >= 0 &&
-                               each.immediate < 64
+                               each.immediate < word::most
                            ? ""
                            : "a word and its value";
             case Op::call:

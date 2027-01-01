@@ -52,6 +52,7 @@ struct Layout {
     Features features;
     bool names{false};  // a `name` section, so that a trap says where
     std::optional<Copying> copying;
+    std::uint32_t areas{0};  // the words of a task there are from `ir::word::areas` on
     // Images that come as the program runs (docs/spec/module.md, "A library that is opened").
     bool opens{false};    // a program they may come to, or that needs some to begin
     bool library{false};  // one that comes: its addresses are counted from where it is placed

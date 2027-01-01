@@ -36,6 +36,7 @@ inline constexpr std::int64_t kFrameSlot = ir::word::frame, kLinkSlot = ir::word
 
 // How a function of the image is called inside the module: x0 … x8 and sp in, x0 and x1 out.
 inline constexpr std::uint32_t kArguments = 9;
+inline constexpr std::uint32_t kSystemCall = 0xd4000001;  // svc #0
 
 // What the flags are of, at a place in a function.
 struct Flags {
@@ -77,6 +78,7 @@ struct Flow {
     unsigned reg{0};          // of `call_register` and `jump_register`
 };
 Flow flow_of(std::uint32_t word, std::uint64_t address);
+bool moves_sp(std::uint32_t word);  // whether an instruction writes the stack pointer
 
 // The flags a word leaves; nothing where it leaves them as they were.
 std::optional<Flags> flags_left(std::uint32_t word);
@@ -178,10 +180,13 @@ struct Context {
     std::unordered_map<std::uint64_t, std::uint32_t> function_at;
     // The pointers of the image's data, by the address of the word that holds each.
     std::unordered_map<std::uint64_t, const image::Pointer*> pointer_at;
+    // Of `Image::systems`: the function that finds each, by its number in the module.
+    std::unordered_map<std::uint32_t, std::uint32_t> area_found_by;
     // The number in the module of each import of the image (kNone: not a function), and the first
     // that is one of the module's imports rather than a function of its own.
     std::vector<std::uint32_t> callee_of_import;
     std::uint32_t first_import{0};
+    std::uint32_t clock{ir::kNone};    // the import that gives the time, where the image asks it
     ir::Signature internal;            // of a function of the image
     ir::Signature external;            // of an import
     std::uint32_t signature_index{0};  // of `internal`, for calls through an address
@@ -192,6 +197,9 @@ struct Context {
     // `setjmp` does, by their numbers.
     bool frames{false};
     std::unordered_set<std::uint32_t> saving;
+    // What stands behind the call of `setjmp` in a function that hands its own return address on to
+    // it, as musl's `sigsetjmp` does: the activation that is gone back to is its caller's.
+    std::vector<image::Range> behind;
     // Whether the program can begin a copy of itself (`kal_space_start`), on whose engine stack
     // none of the caller's activations are. Each activation then writes what it holds to a record
     // as a `copy` passes it on the way out, and is made anew from that record behind the same call.
@@ -205,6 +213,9 @@ struct Context {
     std::unordered_set<std::uint32_t> ends;
     // The addresses of code the image's data points at, sorted.
     std::span<const std::uint64_t> pointed;
+    // The addresses that two instructions in a row make (ADRP, ADD), sorted: where something of the
+    // image's data begins.
+    std::span<const std::uint64_t> referred;
     // Of instruction words read ahead: which of x0 … x30 each writes (bits 0 to 30) and reads
     // (bits 32 to 62).
     const std::unordered_map<std::uint32_t, std::uint64_t>* used{nullptr};
@@ -240,6 +251,8 @@ struct Target {
 bool is_code(const image::Image& image, std::uint64_t begin, std::uint64_t address);
 Target target_of(const Context& context,
                  std::uint64_t address);  // through a stub of the procedure linkage table
+// The function whose address the word at `at` holds.
+Target held_at(const Context& context, std::uint64_t at);
 
 // `used` and `clobbered`: what `Context` is to say of them, filled before anything is read by them.
 Convention convention_of(const Context& context, std::span<const image::Function> functions,
@@ -258,6 +271,10 @@ inline constexpr std::uint64_t kPutInAt = std::uint64_t{1} << 62;
 // A call of another kind written so changes nothing by being taken for one: a compiled program
 // reads after a call no register that the call may have changed.
 bool calls_descriptor(const Context& context, std::uint64_t at);
+// What an ADRP at `at` makes.
+std::uint64_t page_of(std::uint32_t word, std::uint64_t at);
+// The address of the descriptor whose function is called so at `at`.
+std::uint64_t descriptor_at(const Context& context, std::uint64_t at);
 
 // Which of x0 … x30 an instruction writes and reads, as `Context::used` says it.
 std::uint64_t general_used(std::uint32_t word);
@@ -483,6 +500,17 @@ private:
     void end_block(const Block& block, const Flow& flow);
     void call(const Target& target);
     void call_through(Value address);
+    // What a thread has of the variables of the image that the instruction being read is of: its
+    // number among `Image::systems`. `area`: where the calling thread's begins, asked for once and
+    // then held in a word of the task.
+    std::optional<std::uint32_t> system_here() const;
+    Value area(std::uint32_t which);
+    // A descriptor's call that what the front end noted tells the end of; false: of any other.
+    bool describe();
+    // A system call, by the function that the front end wrote for it; false: there is none.
+    bool call_system();
+    // What `calls` calls changes no register but x0.
+    void keeping(const std::function<void()>& calls);
     // The registers of a call that keeps no convention: below the stack pointer of the call, where
     // no function has anything, each at a place of its own.
     const Handed* handed_to(const Target& target) const;
@@ -495,6 +523,7 @@ private:
     // where what it went on to `gave_back' that.
     void leave(bool gave_back = false);
     void tail(std::uint64_t address);
+    void leave_to(std::uint32_t address);  // for another activation, by the register of its address
 
     // What could not be read, at the instruction being read: the block ends in a trap there.
     bool fail(std::string why) {
@@ -600,6 +629,10 @@ private:
     // The low part of a vector register as a scalar of `bytes`: an integer, or a float.
     Value scalar(unsigned reg, int bytes, bool floating);
     void set_scalar(unsigned reg, Value value);  // the rest of the register 0
+    // A number of half precision, by its bits, as one of single precision; and the bits of the
+    // half nearest to a number of single or double precision, the even one of two.
+    Value from_half(Value bits);
+    Value to_half(Value value);
     Value zero_vector() {
         return build_.vector({});
     }

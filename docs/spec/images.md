@@ -10,7 +10,7 @@ image that breaks one, naming the rule and the place. It does not guess.
 | T-3 | A code segment holds instructions alone | every word between a function's first instruction and the next function's decodes |
 | T-4 | No value in register `x18` is relied on after a call | the instructions |
 | T-5 | A jump to an address goes to a place of its function that can be told (a switch's table entry, an address it holds on every way, a place marked, made or pointed at), or leaves the function | the ways through the function |
-| T-6 | Nothing asks the system but by an import | there is no `svc` |
+| T-6 | Nothing asks the system but by an import | there is no `svc` but one that the front end has written a function for (the last section) |
 | T-7 | A function keeps the processor's calling convention, or can be put in where it is called, or can be handed its registers | the instructions, over the direct calls and branches |
 
 T-4 is so because systems take `x18` for themselves; a translation is free to keep it as a register of the function
@@ -40,3 +40,27 @@ they say of sizes and counts, what is read of them lies within them.
 
 T-1 to T-4 are for the image format to promise; until it does, okbc looks for itself. A library of Linux that keeps
 them is taken as well, for a test.
+
+## What stands for the system
+
+A program of a system has things of it by its own instructions that an image does not have: the thread pointer and the
+storage of its threads, and system calls. The front end writes functions in their place, and a note that says where
+they are. A loader knows nothing of the note and passes it over: the image runs by itself. Its owner is `okbc`, its
+type 1, and it holds nine numbers of 64 bits, the first eight addresses or 0:
+
+| | |
+|---|---|
+| find | a function that gives the calling thread's area: what it has of the image's thread-local variables |
+| leave | a function that is called with the area as the thread ends |
+| own | the function of the descriptors of the image's own variables: the second word is the offset in the area |
+| named | the function of the descriptors of other variables: the second word is the address of two, a function that gives the variable's address and what is added to that |
+| call | a function that makes a system call: its arguments in x0 to x5, its number in x8 |
+| apart | from here to `end`, the end of a segment of code, lies what only a processor goes through |
+| places | from here to `end`, five instructions for each that was replaced |
+| end | |
+| pointer | 1 where the thread pointer that the image reads is the beginning of the area |
+
+An instruction that was replaced is a branch to its five. The third of them is `mov xN, x0` where the thread pointer was
+read into `xN`, and `nop` where a system call was made; the fifth is a branch to what follows the instruction. A
+translation reads `mrs xN, tpidr_el0` or `svc #0` in its place, and nothing between `apart` and `end`. An image whose
+note says what is not so is refused.

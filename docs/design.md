@@ -78,15 +78,45 @@ and `status` print under Node what they print natively, the names of the commits
 The image is then translated with the libraries it needs, given with `--with` once more: they and the image are one
 module ([spec/module.md](spec/module.md), Libraries).
 
-A library's thread-local variables are kept by the C library's keys. A library built with PIC reaches each through a
-descriptor (`R_AARCH64_TLSDESC`): a function and an argument, the function called keeping every register but x0, x30
-and the flags. The front end writes each descriptor as two words, a function of its own, by a relocation like any
-other, and the variable's offset in the library's block. The function finds the calling thread's block with
-`pthread_getspecific`, makes it at the thread's first use (the data of `PT_TLS` copied, the rest zero, freed when the
-thread ends), and gives what, added to the thread pointer, is the variable's address. The image keeps no `PT_TLS`.
-Alignment above 16, a variable of another image, the initial-exec and local-exec forms and `__tls_get_addr` are refused,
-and the reason says which; so is a program with thread-local variables of its own, which reaches them at offsets fixed
-in its code.
+The library has some names that musl has under two only once (`__isoc99_sscanf`, `__xpg_strerror_r`): the second is
+bound to it. `atexit` and `pthread_atfork`, which a C library leaves to the files each image begins with, are functions
+of the front end's over `__cxa_atexit` and `__register_atfork`.
+
+### What a program has of its system by its own instructions
+
+An image has no storage of threads, no thread pointer of its own and no system calls. What the program has of them is
+written anew, and a note says where (the last section of [spec/images.md](spec/images.md)).
+
+What a thread has of one image's variables is its area: 16 bytes that the processor's ABI leaves to a system, then the
+variables as the linker laid them out. An area is found with `pthread_getspecific` and made where the thread first asks
+for it: memory of openkal's (`kal_alloc`), for a program may have an allocator of its own that has such variables; the
+data of `PT_TLS` copied, the rest zero. It is given back in the last round of the thread's destructors, which may use
+the variables until then. Code comes to a variable in one of three ways.
+
+- At an offset from the thread pointer that stands in the code (local-exec: a program's own) or in a word of the image
+  (initial-exec: an allocator's). The thread pointer that such an image reads is then the beginning of its area. Each
+  `mrs` of it is made a branch to five instructions that find the area, leave everything else as it was, and go back.
+- Through a descriptor (`R_AARCH64_TLSDESC`), as libraries are built: a function and an argument, the function called
+  keeping every register but x0, x30 and the flags, which gives the variable's offset from the thread pointer. The
+  function is the front end's own, by a relocation like any other, and the argument the variable's offset in the area.
+- A variable of another image, by a name. An image offers each variable that others may name as a function that gives
+  its address, `okbc.thread.` and the variable's name. A program that has another's variable at a fixed offset, as every
+  one that uses `std::call_once` has two of libstdc++'s, has room for it in its own area and offers it itself; a
+  library's offer is weak and gives way to that. This takes that the variable begins as zeros.
+
+A system call (`svc`) is the C library's `syscall` instead, with the error as the system gives it. Most programs of
+Rust make some calls so.
+
+Refused, with the reason: a library that has another image's variable at a fixed offset, such a variable that begins
+with a value, `__tls_get_addr`, and a program with thread-local variables that sets the thread pointer itself.
+
+A translation reads each replaced instruction as what it was. The thread's area is a word of the task
+([spec/okir.md](spec/okir.md)), asked for once; reading the thread pointer is then reading that word, and a
+descriptor's call a sum. Translated as the calls they are, of functions that keep every register in memory, they take
+half of Python's time: its calls, attributes, strings, errors and lists are 2.6 to 4 times as fast this way.
+
+A linker moves an instruction out of line to go round an erratum of a processor (843419, 835769): a branch to the
+instruction and a branch back. It is read where it was.
 
 What this front end does not give: signals are those of openkal, which has none.
 
@@ -234,6 +264,11 @@ found traps at the jump, and is never taken for another.
   index can take: every way bounds the index, by a comparison and its branch, an addition that carried, a mask or a
   number. Where the ways have different tables, the places of all of them are taken: a way computes one of those, and
   the others are never come to.
+- A switch upon a value that the compiler knew to be one of its cases has no bound in the code, or only what the bytes
+  of the value can hold. Its table then says how long it is: it ends where something else begins that the code has the
+  address of, or before the first entry that leads out of the function. An entry too many is a place more that is
+  never come to.
+- Where some of the ways to a switch have the address of its table and the others say nothing of it, it is that one.
 - An address that is one of a few the function makes goes to those places.
 - Any other address, one read from a table of labels kept in data or from memory, goes to whichever of the places that
   may be jumped to it is, by a map of them: those marked `bti j`, those the function's own instructions make the address
@@ -241,9 +276,9 @@ found traps at the jump, and is never taken for another.
   function it is a call that is the last thing done; with no such place, every such jump is. Where a function has
   several such jumps they go by one block that holds the map.
 
-Where a switch's places are not found (no bound, a table not found, a base that is one of several, an entry outside the
-function), or the address is worked out from a base with no table, a function with marked places goes by the map of
-those; a function without marks is listed (T-5) and traps there.
+Where a switch's places are not found (a table without an end, a table not found, a base that is one of several, an
+entry outside the function), or the address is worked out from a base with no table, a function with marked places goes
+by the map of those; a function without marks is listed (T-5) and traps there.
 
 Three things are taken as given. A call writes what the function called and those it goes to write, and a call through a
 register or of an import any register a call need not keep. A call comes back only where the function called can, which
@@ -288,6 +323,12 @@ the stack pointer: it was read from memory with the target, as `longjmp` and LLV
 that only a register tells, as GCC's does, and then it leaves where that amount is not 0. The frame pointer and the return address
 are handed on as words of the task only where the image has landing pads or a function that saves every register, as an
 unwinder's does, so that a walk of the frames of the stack finds them.
+
+musl's `sigsetjmp` hands its caller's activation on: it makes no frame, calls `setjmp`, and with it every later return
+goes on behind that call, when `sigsetjmp` itself has long returned; its last instructions take the return address
+back from the buffer and restore the mask of signals. Such a function is known by that form. `setjmp` is put into it,
+so that the register those instructions go by is in the buffer, and a way out that leads behind the call runs them
+where it leaves, with the stack pointer where it is to be, and leaves then for the address they give.
 
 The exceptions are those of the older form of WebAssembly (`try` and `catch`), which every engine with threads and SIMD
 takes, iOS 18 among them.

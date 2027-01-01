@@ -103,6 +103,14 @@ struct Step {
 
 Step step_of(std::uint32_t word) {
     Step out;
+    if (word == kSystemCall) {  // x0 … x5 and x8 go to the system, and x0 comes back
+        Registers asked;
+        asked.general = 0x13f;
+        out.sinks = out.reads = asked;
+        out.whole = only(0);
+        out.writes.push_back({0, Step::other, 0, 0, 0, asked});
+        return out;
+    }
     const auto made = lift_one(word, 0);
     if (!made)
         return out;  // the translation traps here
@@ -384,7 +392,9 @@ struct Found {
     Registers first;  // of `sinks`, those of its first block, which every way goes through
     std::optional<Straight::Last> last;  // of a single run, how its last instruction goes
     bool returns{false};
-    std::optional<std::int64_t> moves{0};  // as of `Effects`
+    std::optional<std::int64_t> moves{0};  // as of `Effects`, where a way out told it (`moved`)
+    bool moved{false};
+    bool is_run{false};  // of a single run
     std::vector<FromFrame> restores;
     std::vector<std::pair<std::int64_t, std::int64_t>> overwritten;  // of that frame, by the frame
                                                                      // pointer: from, to
@@ -446,7 +456,10 @@ public:
         find_clobbered();
         graphs_.resize(count);
         pool_.spread(count, [&](unsigned, std::uint32_t f) { graphs_[f] = graph_of(f); });
-        pool_.spread(count, [&](unsigned, std::uint32_t f) { out_.straight[f] = straight_of(f); });
+        pool_.spread(count, [&](unsigned, std::uint32_t f) {
+            if (!context_.saving.contains(f))
+                out_.straight[f] = straight_of(f);
+        });
         summarise();
         find_handed();
         std::vector<Decided> decided(count);
@@ -455,6 +468,17 @@ public:
             out_.put_in.insert(each.put_in.begin(), each.put_in.end());
             for (auto& [at, why] : each.refused)
                 out_.refused.try_emplace(at, std::move(why));
+        }
+        // `setjmp` is a part of one that hands its own return address on to it: the instructions
+        // behind the call go by registers that it keeps, which no call hands on.
+        for (const auto& rest : context_.behind) {
+            const auto at = rest.begin - 4;
+            const auto saves = target_of(context_, flow_of(context_.word_at(at), at).target).callee;
+            if ((out_.straight[saves] = straight_of(saves)))
+                out_.put_in.insert(at);
+            else
+                out_.refused.try_emplace(at, "T-7: what saves its registers has branches, and the "
+                                             "function goes on by them after it");
         }
         return std::move(out_);
     }
@@ -606,7 +630,7 @@ private:
     // Whether function `f` is one run of instructions from its beginning to its end.
     std::optional<Straight> straight_of(std::uint32_t f) const {
         const auto begin = functions_[f].address, end = limits_[f];
-        if (context_.saving.contains(f) || !functions_[f].pads.empty())
+        if (!functions_[f].pads.empty())
             return std::nullopt;
         const auto& graph = graphs_[f];
         for (auto at = begin; at < end && at < begin + 4 * kMostPutIn; at += 4) {
@@ -933,6 +957,20 @@ private:
         return call(state, found, {next, false}, depth);
     }
 
+    // The instruction that is done before the one at `at`: a run that is called there ends with it,
+    // before it goes back.
+    std::uint32_t compared_before(std::uint64_t at) const {
+        const auto word = context_.word_at(at - 4);
+        const auto flow = flow_of(word, at - 4);
+        if (flow.kind != Flow::call)
+            return word;
+        const auto target = target_of(context_, flow.target);
+        if (target.imported || target.callee >= functions_.size() || !out_.straight[target.callee])
+            return word;
+        const auto& run = *out_.straight[target.callee];
+        return run.end - run.begin >= 8 ? context_.word_at(run.end - 8) : word;
+    }
+
     // A loop that probes the stack goes on until the stack pointer meets a register: after
     // `cmp sp, xN`, the way of `b.eq`, or past `b.ne`, has the one where the other is.
     static void met(std::uint32_t compare, std::uint32_t branch, State& taken, State& past) {
@@ -968,10 +1006,16 @@ private:
         const auto moves = stack.kind == Held::entry && stack.of == kStack
                                ? std::optional{stack.number}
                                : std::nullopt;
-        if (!found.returns)
-            found.moves = moves;
-        else if (found.moves != moves)
-            found.moves.reset();
+        // A way out with the frame still there, or with a stack pointer that is not known, may be
+        // one that is never taken: a compiler writes nothing behind a call that does not come
+        // back, and what lies there is some other way's. Of a single run it is the way.
+        if (found.is_run || moves.value_or(-1) >= 0) {
+            if (!found.moved)
+                found.moves = moves;
+            else if (found.moves != moves)
+                found.moves.reset();
+            found.moved = true;
+        }
         found.returns = true;
         // A register saved and taken back was written, and holds nothing made here.
         found.gives |= state.made & here;
@@ -992,6 +1036,7 @@ private:
     // goes is noted.
     Found walk(std::uint32_t f, Buffers& buffers) const {
         Found found;
+        found.is_run = out_.straight[f].has_value();
         const auto goes = [&](Straight::Last last) { found.last = last; };
         const auto& graph = graphs_[f];
         const auto begin = functions_[f].address, end = limits_[f];
@@ -1077,7 +1122,7 @@ private:
                             found.wants |= only(tested) & state.unwritten;
                             auto taken = state;
                             if (at > node.begin)
-                                met(context_.word_at(at - 4), word, taken, state);
+                                met(compared_before(at), word, taken, state);
                             if (!to(flow.target, taken))
                                 tail(taken, found, flow.target, 0);
                             break;

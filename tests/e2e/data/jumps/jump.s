@@ -399,6 +399,82 @@ gcc_switch:
     .cfi_endproc
 .size gcc_switch, .-gcc_switch
 
+// Switches upon a value that the compiler knew to be one of its cases, so that nothing compares it.
+// `of_few(n)` is 11, 22 or 33 for 0, 1 and 2, and the table after its own begins where that ends.
+.globl of_few
+.type of_few, %function
+of_few:
+    .cfi_startproc
+    adrp x9, few_places
+    add x9, x9, :lo12:few_places
+    adr x10, .Lfew
+    ldrb w11, [x9, x0]
+    add x10, x10, x11, lsl #2
+    br x10
+.Lfew:
+    mov x0, #11
+    ret
+.Lfew_two:
+    mov x0, #22
+    ret
+.Lfew_three:
+    mov x0, #33
+    ret
+    .cfi_endproc
+.size of_few, .-of_few
+
+// One whose case is read from a table itself: `of_bytes(text, n)` adds up 100 for each letter, 10
+// for each digit and 1 for anything else. And one whose table's address is in a register that on
+// a way not taken holds something else: with no text it is 0.
+.globl of_bytes
+.type of_bytes, %function
+of_bytes:
+    .cfi_startproc
+    stp x29, x30, [sp, #-32]!
+    .cfi_def_cfa_offset 32
+    .cfi_offset w29, -32
+    .cfi_offset w30, -24
+    str x19, [sp, #16]
+    .cfi_offset w19, -16
+    mov x29, sp
+    mov x4, #0
+    mov x5, #0
+    adrp x2, byte_kinds
+    add x2, x2, :lo12:byte_kinds
+    cbz x1, .Lother_address
+    adrp x19, kind_places
+    add x19, x19, :lo12:kind_places
+.Lbytes:
+    cmp x5, x1
+    b.eq .Lcounted
+    ldrb w6, [x0, x5]
+    add x5, x5, #1
+    lsr w7, w6, #4
+    adr x8, .Lletter
+    ldrb w7, [x2, x7]
+    ldrb w9, [x19, x7]
+    add x8, x8, x9, lsl #2
+    br x8
+.Lletter:
+    add x4, x4, #100
+    b .Lbytes
+.Ldigit:
+    add x4, x4, #10
+    b .Lbytes
+.Lelse:
+    add x4, x4, #1
+    b .Lbytes
+.Lother_address:
+    ldr x19, [sp, #16]
+    b .Lbytes
+.Lcounted:
+    mov x0, x4
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+    .cfi_endproc
+.size of_bytes, .-of_bytes
+
 .data
 .balign 8
 gcc_away:
@@ -413,6 +489,12 @@ moved_wrong:
     .byte 0, 0
 gcc_places:
     .byte 0, (.Ltwenty - .Lround) / 4
+few_places:
+    .byte 0, (.Lfew_two - .Lfew) / 4, (.Lfew_three - .Lfew) / 4
+byte_kinds:
+    .byte 2, 2, 2, 1, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2
+kind_places:
+    .byte 0, (.Ldigit - .Lletter) / 4, (.Lelse - .Lletter) / 4
 stale_two:
     .byte 0, (.Lpick - .Lsum) / 4
 stale_four:

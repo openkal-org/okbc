@@ -79,6 +79,20 @@ struct Library {
     std::array<std::uint8_t, 32> digest{};
 };
 
+// The functions that stand for the system in one image, as its front end noted them
+// (docs/spec/images.md, "What stands for the system"); 0 where there is none. What a thread has of
+// the image's variables is its area.
+struct System {
+    Range image;
+    std::uint64_t find{0};   // gives the calling thread's area
+    std::uint64_t leave{0};  // is called with it as the thread ends
+    std::uint64_t own{0};    // what the descriptors of the image's own variables call,
+    std::uint64_t named{0};  // and those of variables that are found by a name
+    std::uint64_t call{0};   // makes a system call: x0 … x5, and its number in x8
+    // The thread pointer its code reads is the beginning of the area.
+    bool pointed{false};
+};
+
 struct Image {
     std::array<std::uint8_t, 32> digest{};  // SHA-256 of the bytes it was read from
     bool openkal{false};                    // carries the note of the ok format
@@ -99,6 +113,7 @@ struct Image {
     std::vector<std::string> needed;
     std::uint64_t dynamic{0}, dynamic_size{0};  // its dynamic section
     std::vector<Library> libraries;             // those merged into it
+    std::vector<System> systems;                // the image's own, and those of its libraries
 
     bool in_code(std::uint64_t address) const {
         for (const auto& each : code)

@@ -517,7 +517,9 @@ struct Writing::State {
     // runner gives each instance, past the most any one function takes, and the room left, counted
     // in a global of the module's own: an engine reaches an imported one by a pointer.
     std::uint32_t words() const {
-        return copies() ? ir::word::with_resumption : ir::word::plain;
+        return layout.areas ? static_cast<std::uint32_t>(ir::word::areas) + layout.areas
+               : copies()   ? ir::word::with_resumption
+                            : ir::word::plain;
     }
     // Where the program can begin a copy of itself, whichever of its images asks for it.
     bool copies() const {
@@ -910,6 +912,8 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         renews.u(state.here_global());  // what the runner gives this instance
     renews.op({0x42, 0x7f, 0x24}),
         renews.u(first_slot + ir::word::monitor_address);  // no address is watched
+    for (std::uint32_t i = 0; i < layout.areas; ++i)       // and what the thread has is not known
+        renews.op({0x42, 0x00, 0x24}), renews.u(first_slot + ir::word::areas + i);
     if (!segments.empty()) {
         renews.op({0x20, 0x00, 0x04, 0x40});
         for (std::size_t i = 0; i < segments.size(); ++i) {

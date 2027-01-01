@@ -391,6 +391,31 @@ bool calls_descriptor(const Context& context, std::uint64_t at) {
            field(load, 21, 10) * 8 == field(add, 21, 10);
 }
 
+std::uint64_t page_of(std::uint32_t word, std::uint64_t at) {
+    const auto offset = sign_extend(field(word, 23, 5) << 2 | field(word, 30, 29), 21);
+    return (at & ~std::uint64_t{0xfff}) + static_cast<std::uint64_t>(offset * 4096);
+}
+
+std::uint64_t descriptor_at(const Context& context, std::uint64_t at) {
+    return page_of(context.word_at(at - 12), at - 12) + field(context.word_at(at - 8), 21, 10) * 8;
+}
+
+Target held_at(const Context& context, std::uint64_t at) {
+    const auto held = context.pointer_at.find(at);
+    if (held == context.pointer_at.end())
+        return {};
+    const auto& pointer = *held->second;
+    if (pointer.import_index != image::kNone) {
+        const auto callee = context.callee_of_import[pointer.import_index];
+        // An import a library has of its own (memcpy and its kind) is a function of the module.
+        return {callee, callee != ir::kNone && callee >= context.first_import};
+    }
+    if (const auto found = context.function_at.find(pointer.value);
+        found != context.function_at.end())
+        return {found->second, false};
+    return {};
+}
+
 Target target_of(const Context& context, std::uint64_t address) {
     if (const auto found = context.function_at.find(address); found != context.function_at.end())
         return {found->second, false};
@@ -404,22 +429,8 @@ Target target_of(const Context& context, std::uint64_t address) {
     if ((page & 0x9f00001f) != 0x90000010 || (load & 0xffc003ff) != 0xf9400211 ||
         (sum & 0xffc003ff) != 0x91000210)
         return {};
-    const auto offset = sign_extend(field(page, 23, 5) << 2 | field(page, 30, 29), 21);
-    const auto slot = (at & ~std::uint64_t{0xfff}) + static_cast<std::uint64_t>(offset * 4096) +
-                      field(load, 21, 10) * 8;
-    const auto held = context.pointer_at.find(slot);
-    if (held == context.pointer_at.end())
-        return {};
-    const auto& pointer = *held->second;
-    if (pointer.import_index != image::kNone) {
-        const auto callee = context.callee_of_import[pointer.import_index];
-        // An import a library has of its own (memcpy and its kind) is a function of the module.
-        return {callee, callee != ir::kNone && callee >= context.first_import};
-    }
-    if (const auto found = context.function_at.find(pointer.value);
-        found != context.function_at.end())
-        return {found->second, false};
-    return {};
+    const auto slot = page_of(page, at) + field(load, 21, 10) * 8;
+    return held_at(context, slot);
 }
 
 const Handed* Lifter::handed_to(const Target& target) const {
@@ -482,6 +493,11 @@ void Lifter::call(const Target& target) {
         fail("T-1: a call to an address where no function begins");
         return;
     }
+    if (const auto finds = context_.area_found_by.find(target.callee);
+        finds != context_.area_found_by.end() && !target.imported && !tail_) {
+        set(0, area(finds->second));
+        return;
+    }
     std::vector<Value> arguments;
     for (unsigned r = 0; r < 8; ++r)
         arguments.push_back(x(r));
@@ -540,6 +556,94 @@ void Lifter::call_through(Value address) {
     after_call();
 }
 
+std::optional<std::uint32_t> Lifter::system_here() const {
+    const auto at = real_of(now_);
+    for (std::uint32_t i = 0; i < context_.image.systems.size(); ++i)
+        if (context_.image.systems[i].image.holds(at))
+            return i;
+    return std::nullopt;
+}
+
+Value Lifter::area(std::uint32_t which) {
+    const auto word = ir::word::areas + which;
+    const auto known = build_.make(Op::slot_get, Type::i64, {}, word);
+    const auto asking = build_.block(), done = build_.block({Type::i64});
+    const std::array<Value, 1> held{known};
+    build_.branch(compare(Op::ne, known, i64(0)), done, held, asking, {});
+    build_.open(asking);
+    // It is called as any function is, and nothing it leaves in a register is read.
+    std::vector<Value> arguments(kArguments, i64(0));
+    arguments.push_back(build_.get(Type::i64, kSp));
+    const auto found = context_.function_at.at(context_.image.systems[which].find);
+    const std::array<Value, 1> made{build_.call(found, context_.internal, arguments)};
+    build_.act(Op::slot_set, Type::i64, {made[0]}, word);
+    build_.jump(done, made);
+    build_.open(done);
+    return build_.parameter(done, 0);
+}
+
+void Lifter::keeping(const std::function<void()>& calls) {
+    const auto second = x(1);
+    std::array<Value, 4> vectors;
+    for (unsigned r = 0; r < 4; ++r)
+        vectors[r] = v(r);
+    const auto flags = flags_;
+    calls();
+    set(1, second);
+    for (unsigned r = 0; r < 4; ++r)
+        set_v(r, vectors[r]);
+    flags_ = flags;
+}
+
+bool Lifter::call_system() {
+    const auto here = system_here();
+    if (!here || !context_.image.systems[*here].call)
+        return false;
+    const auto found = context_.function_at.find(context_.image.systems[*here].call);
+    if (found == context_.function_at.end())
+        return false;
+    keeping([&] { call({found->second, false}); });
+    return true;
+}
+
+bool Lifter::describe() {
+    const auto here = system_here();
+    const auto at = real_of(now_);
+    if (!here || !calls_descriptor(context_, at))
+        return false;
+    const auto& area = context_.image.systems[*here];
+    const auto held = context_.pointer_at.find(descriptor_at(context_, at));
+    if (held == context_.pointer_at.end() || held->second->import_index != image::kNone)
+        return false;
+    const auto function = held->second->value;
+    const auto pointer = [&] {
+        return area.pointed ? this->area(*here)
+                            : build_.make(Op::slot_get, Type::i64, {}, kThreadSlot);
+    };
+    const auto word = load(x(0), 8, 8, Type::i64, false);
+    if (function && function == area.own) {
+        set(0,
+            area.pointed ? word : two(Op::sub, two(Op::add, this->area(*here), word), pointer()));
+    } else if (function && function == area.named) {
+        // A function gives the variable's address.
+        const auto two_words = context_.pointer_at.find(descriptor_at(context_, at) + 8);
+        const auto target = two_words == context_.pointer_at.end()
+                                ? Target{}
+                                : held_at(context_, two_words->second->value);
+        const auto past = load(word, 8, 8, Type::i64, false);
+        keeping([&] {
+            if (target.callee != ir::kNone)
+                call(target);
+            else
+                call_through(load(word, 0, 8, Type::i64, false));
+        });
+        set(0, two(Op::sub, two(Op::add, x(0), past), pointer()));
+    } else {
+        return false;
+    }
+    return true;
+}
+
 void Lifter::hand_on(Value link, bool to_saving) {
     if (!context_.frames && !to_saving)
         return;
@@ -571,7 +675,8 @@ void Lifter::find_resumes() {
     if (!context_.saving.empty())
         for (auto at = begin; at + 4 < end_; at += 4) {
             const auto flow = flow_of(context_.word_at(at), at);
-            if (flow.kind != Flow::call || !saves(target_of(context_, flow.target)))
+            if (flow.kind != Flow::call || !saves(target_of(context_, flow.target)) ||
+                (context_.convention && context_.convention->put_in.contains(at)))
                 continue;
             Resume made{.address = at + 4, .sets = {}};
             const auto keeps = [&](std::uint32_t variable, Type type) {
@@ -909,6 +1014,34 @@ void Lifter::tail(std::uint64_t address) {
     leave(handed_to(target) != nullptr);
 }
 
+// For another activation. Where the address is behind a call that `Context::behind` tells of, the
+// function it is in has returned: the rest of it is run here, with the stack pointer where it was,
+// and leaves for the address it was itself called from.
+void Lifter::leave_to(std::uint32_t address) {
+    const auto away = [&](std::uint32_t to) {
+        build_.act(Op::leave_to, Type::none, {x(to), build_.get(Type::i64, kSp), x(0), x(1)});
+        build_.trap();
+    };
+    const auto flags = flags_;
+    const auto last = now_;
+    for (const auto& rest : context_.behind) {
+        const auto here = build_.block(), other = build_.block();
+        build_.branch(compare(Op::eq, x(address), placed_at(rest.begin)), here, other);
+        build_.open(here);
+        for (now_ = rest.begin; now_ + 4 < rest.end; now_ += 4)
+            instruction(context_.word_at(now_));
+        if (const auto flow = flow_of(context_.word_at(now_), now_); flow.kind == Flow::jump) {
+            tail_ = true;
+            call(target_of(context_, flow.target));
+            tail_ = false;
+        }
+        away(30);
+        now_ = last, flags_ = flags;
+        build_.open(other);
+    }
+    away(address);
+}
+
 // ── one instruction ──
 
 bool Lifter::instruction(std::uint32_t word) {
@@ -918,7 +1051,7 @@ bool Lifter::instruction(std::uint32_t word) {
     if ((word & 0xffc00000) == 0xd5000000)
         return system(word);
     if ((word & 0xffe0001f) == 0xd4000001)
-        return fail("T-6: a system call (svc)");
+        return word == kSystemCall && call_system() || fail("T-6: a system call (svc)");
     // The tags of memory (MTE): what stores and loads them, and what makes an address with one.
     if ((word & 0xff200000) == 0xd9200000 || (word & 0xbfc0c000) == 0x91800000)
         return fail("X: an instruction of MTE");
@@ -986,9 +1119,7 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
     const auto target_register = field(word, 9, 5);
     if (replaces_sp_ && (flow.kind == Flow::leave || flow.kind == Flow::jump_register) &&
         (read_from_memory_ >> target_register & 1)) {
-        build_.act(Op::leave_to, Type::none,
-                   {x(target_register), build_.get(Type::i64, kSp), x(0), x(1)});
-        build_.trap();
+        leave_to(target_register);
         return;
     }
     // So does one that has moved the stack pointer by more than the frame, as the compiler that
@@ -997,9 +1128,7 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
         const auto away = build_.block(), here = build_.block();
         build_.branch(compare(Op::ne, *moves_sp_by_, i64(0)), away, here);
         build_.open(away);
-        build_.act(Op::leave_to, Type::none,
-                   {x(target_register), build_.get(Type::i64, kSp), x(0), x(1)});
-        build_.trap();
+        leave_to(target_register);
         build_.open(here);
     }
     switch (flow.kind) {
@@ -1079,7 +1208,7 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
                 const bool calls = flow.kind == Flow::call || flow.kind == Flow::call_register;
                 if (flow.kind == Flow::call)
                     call(target_of(context_, flow.target));
-                if (flow.kind == Flow::call_register)
+                if (flow.kind == Flow::call_register && !describe())
                     call_through(x(flow.reg));
                 if (stopped_) {
                     build_.trap();
@@ -1138,7 +1267,8 @@ void Lifter::write(const Block& block) {
                 if (!handed_to(target))
                     flags_ = {};
             } else if (flow.kind == Flow::call_register) {
-                call_through(x(flow.reg));
+                if (!describe())
+                    call_through(x(flow.reg));
             } else {
                 fail("okbc itself is wrong: a branch in the middle of a block");
             }
@@ -1192,6 +1322,10 @@ ir::Function Lifter::lift() {
                   build_.parameter(0, kArguments));
     if (!resumes_.empty())
         build_.act(Op::protect, Type::none, {build_.parameter(0, kArguments)});
+    // What the thread has of an image's variables is about to go: it is asked for again after this.
+    for (std::uint32_t i = 0; i < context_.image.systems.size(); ++i)
+        if (context_.image.systems[i].leave && context_.image.systems[i].leave == function_.address)
+            build_.act(Op::slot_set, Type::i64, {i64(0)}, ir::word::areas + i);
     if (shared_) {
         dispatch_ = build_.block();
         jumped_ = build_.local(Type::i64);

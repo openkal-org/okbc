@@ -89,6 +89,45 @@ __attribute__((noinline)) static long two_places(long x) {
     return b;
 }
 
+int my_sigsetjmp(u64* buffer, int mask) __attribute__((returns_twice));
+static long mask = 3;
+__attribute__((noinline)) int behind_setjmp(u64* buffer, int value) {
+    static long kept;
+    volatile long own[16];  // where the frames lay that are left
+    for (int i = 0; i < 16; ++i)
+        own[i] = value + i;
+    if (value)
+        mask = kept;
+    else
+        kept = mask;
+    return value + (int)(own[7] - own[6]) - 1;
+}
+
+__attribute__((noinline)) static void away(u64* buffer, int n) {
+    mask = 40 + n;
+    if (n)
+        away(buffer, n - 1);
+    else
+        my_longjmp(buffer, 6);
+    sink++;
+}
+
+// Come back to through a function that had returned: from two places, with its mask and without.
+__attribute__((noinline)) static long with_mask(long a, long b, int wanted) {
+    jump_buffer first, second;
+    volatile long rounds = 0;
+    long total = a * 7;
+    int got = my_sigsetjmp(first, wanted);
+    total += got * 100 + mask;
+    if (++rounds < 3)
+        away(first, 4);
+    got = my_sigsetjmp(second, 1);
+    total += got * 1000 + b + mask;
+    if (++rounds < 6)
+        away(second, 2);
+    return total * 10 + rounds;
+}
+
 long below(int which);
 long kept_table(const unsigned char* operations);
 long far_numbers(long beyond);
@@ -98,6 +137,8 @@ long moved(unsigned index);
 long stale(unsigned which, unsigned index, long value, long other);
 long kept_over_a_run(long n);
 long gcc_switch(int which, unsigned n);
+long of_few(u64 n);
+long of_bytes(const char* text, u64 n);
 
 // Labels as values, gone to by way of a variable: the address is not the same on every way.
 __attribute__((noinline)) static long goes(const unsigned char* in, long n) {
@@ -271,6 +312,8 @@ void cases(void) {
     number("runs", runs(code));
     number("stale", stale(none, 0, 5, 1));
     number("picked", stale(1, 0, 5, 1) * 10000 + stale(1, 1, 5, 1) * 100 + stale(1, 3, 5, 1));
+    number("of few", of_few((u64)none) * 10000 + of_few(1) * 100 + of_few(2));
+    number("of bytes", of_bytes("ab12 c!", 7) * 10 + of_bytes("", 0));
     number("over a run", kept_over_a_run(none) * 100 + kept_over_a_run(4));
     number("gcc switch",
            gcc_switch(none, 0) * 1000000 + gcc_switch(1, none) * 10000 + gcc_switch(1, 1) * 100 +
@@ -281,6 +324,8 @@ void cases(void) {
     number("levels-bottom", levels(5, 0));
     number("again", again(5));
     number("two-places", two_places(9));
+    number("with a mask", with_mask(2, 5, 1));
+    number("without", with_mask(2, 5, 0));
     number("filled", filled(9));
     number("bounded", bounded(1, 12));
     number("indexed", indexed(2, 11));
