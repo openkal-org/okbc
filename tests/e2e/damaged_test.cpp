@@ -132,33 +132,58 @@ void hold(std::string_view what, const Bytes& whole, std::uint64_t beginnings, c
         if (read_to != end)
             std::from_chars(read_to + 1, end, past);
     }
-    // A reading that does not end says which it was, and ends the test.
+    // Several are read at a time, each by itself. A reading that does not end says which it was,
+    // and ends the test.
     using Clock = std::chrono::steady_clock;
-    std::atomic<std::uint64_t> reading{first};
-    std::atomic<Clock::time_point> since{Clock::now()};
+    struct Reader {
+        std::atomic<std::uint64_t> beginning{0};
+        std::atomic<Clock::time_point> since{Clock::time_point::max()};  // the latest: none
+    };
+    constexpr std::size_t kMostReaders = 4;
+    std::vector<Reader> readers(
+        std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, kMostReaders));
     const std::jthread watch{[&](std::stop_token stop) {
         while (!stop.stop_requested()) {
             std::this_thread::sleep_for(std::chrono::milliseconds{200});
-            if (Clock::now() - since.load() > std::chrono::seconds{30}) {
-                std::println(std::cerr, "{}, beginning {}: the reading does not end", what,
-                             reading.load());
-                std::abort();
-            }
+            for (const auto& each : readers)
+                if (const auto since = each.since.load();
+                    since < Clock::now() && Clock::now() - since > std::chrono::seconds{30}) {
+                    std::println(std::cerr, "{}, beginning {}: the reading does not end", what,
+                                 each.beginning.load());
+                    std::abort();
+                }
         }
     }};
-    for (auto beginning = first; beginning < past; ++beginning) {
-        const auto file = damaged(whole, places, beginning);
-        reading = beginning, since = Clock::now();
-        std::string why;
-        try {
-            why = read(file);
-        } catch (const std::exception& thrown) {
-            why = std::format("an exception: {}", thrown.what());
-        }
-        expect(fatal(why.empty())) << what << ", beginning " << beginning << ": " << why;
-        expect(fatal(Clock::now() - since.load() < std::chrono::seconds{10}))
-            << what << ", beginning " << beginning << " took too long";
+    std::atomic<std::uint64_t> next{first};
+    std::mutex held;
+    std::map<std::uint64_t, std::string> wrong;  // by the beginning
+    {
+        std::vector<std::jthread> threads;
+        for (auto& each : readers)
+            threads.emplace_back([&] {
+                for (auto beginning = next++; beginning < past; beginning = next++) {
+                    const auto file = damaged(whole, places, beginning);
+                    const auto since = Clock::now();
+                    each.beginning = beginning, each.since = since;
+                    std::string why;
+                    try {
+                        why = read(file);
+                    } catch (const std::exception& thrown) {
+                        why = std::format("an exception: {}", thrown.what());
+                    }
+                    each.since = Clock::time_point::max();
+                    if (why.empty() && Clock::now() - since >= std::chrono::seconds{10})
+                        why = "it took too long";
+                    if (!why.empty()) {
+                        const std::scoped_lock lock{held};
+                        wrong.emplace(beginning, std::move(why));
+                        next = past;  // one is enough to look at
+                    }
+                }
+            });
     }
+    for (const auto& [beginning, why] : wrong)
+        expect(fatal(false)) << what << ", beginning " << beginning << ": " << why;
 }
 
 struct Images {
