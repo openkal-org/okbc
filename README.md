@@ -38,8 +38,8 @@ computes: an interruption ends a loop of Python. Programs linked statically with
 busybox and apk, and fd, ripgrep, bat, sd, just and uutils as their projects publish them, which lie at one address.
 
 Not there: code that a program writes as it runs. PCRE2 matches without its JIT then, and a callback of Python's
-`ctypes` is refused. A program stops where its C library has no answer: over libokrt 1.0.4 xz (a handler of SIGTSTP),
-ripgrep linked with libraries and run with threads (`futex`), and static programs of Rust, which 1.0.2 starts.
+`ctypes` is refused. A program stops where its C library has no answer: over libokrt 1.0.5 just, which asks for a
+handler of SIGQUIT, and fish, which asks for `eventfd`.
 
 ## Documents
 

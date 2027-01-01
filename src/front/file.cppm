@@ -44,6 +44,12 @@ struct Segment {
     std::uint64_t offset{0}, address{0}, file_size{0}, size{0}, align{0};
 };
 
+// Where a translation can have memory: below 2 GiB.
+constexpr std::uint64_t kMostAddress = std::uint64_t{1} << 31;
+inline bool within_reach(const Segment& segment) {
+    return segment.address <= kMostAddress && segment.size <= kMostAddress - segment.address;
+}
+
 inline Segment segment_at(const File& file, std::uint64_t at) {
     return {static_cast<std::uint32_t>(file.get(at, 4)),
             static_cast<std::uint32_t>(file.get(at + 4, 4)),

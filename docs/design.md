@@ -53,7 +53,8 @@ written over and gone at the end; the interface says the same by `progress` of i
 A program of Linux linked with musl is made into an image without being compiled again (`--to oke --with libokrt.okso`).
 What it has stays where it is; written anew after it are the program headers, the note of the format, the search table
 of its functions, its dynamic names, relocations and dynamic section, the front end's code, and the words that code
-writes. It needs `libokrt`, openkal's C library as a shared library, in musl's place.
+writes. What begins as zeros is in its memory alone, not in the image's file. It needs `libokrt`, openkal's C library
+as a shared library, in musl's place.
 
 A program built without tables of its frames records few of its functions. They are found by descent: what the data
 points to, where direct calls and branches out of a function go, and the addresses of code its instructions make, but
@@ -153,9 +154,9 @@ none of the functions that are known goes on into what it names.
 | Alpine's busybox and apk (C, anywhere) | 7,907 and 20,327 functions, 9.1 and 17.3 MB of module |
 | fd, ripgrep, bat, sd, just, uutils, as their projects publish them (Rust, at one address) | 7,251 to 13,125 functions, 11.5 to 31.1 MB of module |
 
-Nothing in them is left untranslated. With `libokrt` of the release 1.0.2 those of Rust print what they print natively,
-ripgrep and fd with many threads; the release 1.0.4 refuses the page that Rust's library guards its stack for signals by.
-A C++ program with exceptions, which hold their own unwinder then, and with threads does so too.
+Nothing in them is left untranslated. Over `libokrt` 1.0.5 they print what they print natively, ripgrep and fd with many
+threads, but for just, which asks for a handler of SIGQUIT and ends. A C++ program with exceptions, which hold their own
+unwinder then, and with threads does so too.
 
 A program linked statically with another C library is refused, for it begins threads in a way of its own: glibc's, and
 the run-time library of Go.

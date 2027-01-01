@@ -1,6 +1,6 @@
 // A program linked statically, in the places where musl is what makes one: how it begins, its
 // thread pointer, how it begins and ends a thread, and its system calls by their instruction.
-// FIXED: linked to lie at one address.
+// FIXED: linked to lie at one address. ZEROS: with that much memory that begins as zeros.
 typedef unsigned long u64;
 typedef struct {
     unsigned type, flags;
@@ -169,6 +169,9 @@ __asm__(".text\n.global half\n.type half, %function\n"
         ".section .rodata\n.p2align 3\n.global misread\nmisread: .quad inside_half\n.text\n");
 extern const u64 misread;
 #endif
+#ifdef ZEROS
+static volatile char zeros[ZEROS];
+#endif
 // A function that is not there: a linker writes a call of the next instruction.
 extern void nobody(void) __attribute__((weak, visibility("hidden")));
 
@@ -202,6 +205,11 @@ __attribute__((used)) _Noreturn void start_c(long* stack) {
     number("by a table", functions[which](7) + functions[which - 1](7));
 #ifdef FIXED
     number("misread", half(which * 42) + (misread == 0));
+#endif
+
+#ifdef ZEROS
+    zeros[ZEROS - 1] = zeros[ZEROS / 2] + 1;
+    number("zeros", zeros[0] * 10 + zeros[ZEROS - 1]);
 #endif
 
     long child = -1;

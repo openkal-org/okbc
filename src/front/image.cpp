@@ -222,6 +222,10 @@ std::expected<Image, Problem> make(const Request& request) {
     std::vector<Segment> segments;
     for (std::uint32_t i = 0; i < header_count; ++i)
         segments.push_back(segment_at(file, headers_at + std::uint64_t{i} * kHeaderSize));
+    if (!std::ranges::all_of(segments, [](const Segment& each) {
+            return each.type != kLoad || within_reach(each);
+        }))
+        return wrong("a loadable segment of it lies beyond 2 GiB");
     const auto offset_of = [&](std::uint64_t address) -> std::optional<std::uint64_t> {
         for (const auto& each : segments)
             if (each.type == kLoad && address >= each.address &&
@@ -573,11 +577,11 @@ std::expected<Image, Problem> make(const Request& request) {
         std::uint64_t{without.size() + given.size()} * kMissingWords + counted.words.size();
     std::vector<std::uint64_t> pieces;  // the front end's functions, in order
 
-    // The new program headers must lie in memory where the file's header says they lie in the file,
-    // as those of a linked image do: the tables are placed at one number for both.
-    const std::uint64_t tables_address =
-        round(std::max<std::uint64_t>(highest, file.bytes.size()), kAlign);
-    const std::uint64_t tables_offset = tables_address;
+    // What is written lies behind all there is, in the file and in the memory, each counted by
+    // itself: memory that begins as zeros is not in the file. A loader finds the program headers in
+    // memory by the segment that holds them in the file.
+    const std::uint64_t tables_address = round(highest, kAlign);
+    const std::uint64_t tables_offset = round(file.bytes.size(), kAlign);
     // The tables first, their size found by writing them with addresses that are not yet right.
     const auto rela_count =
         rela_size / kRelaEntry + bound.size() +

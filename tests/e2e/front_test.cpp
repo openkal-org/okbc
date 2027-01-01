@@ -96,6 +96,14 @@ Object.assign(kal, {
     kal_task_join: () => 0n,
 });
 const { exports } = new WebAssembly.Instance(compiled, { okbc, kal });
+// The image's header says where the program headers lie from its base, and a loaded one holds them.
+{
+    const all = new DataView(memory.buffer), base = exports["okbc.base"].value;
+    const word = (at) => Number(all.getBigUint64(base + at, true)), at = word(32);
+    const held = Array.from({ length: all.getUint16(base + 56, true) }, (_, k) => at + 56 * k)
+        .some((each) => all.getUint32(base + each, true) === 1 && at >= word(each + 16) && at < word(each + 16) + word(each + 32));
+    if (!held) throw new Error("the program headers are not where the image says");
+}
 // As a loader: the initialisers the dynamic section names, then the entry.
 const view = new DataView(memory.buffer), base = BigInt(exports["okbc.base"].value);
 const at32 = (offset) => view.getBigUint64(Number(base + offset), true);
@@ -487,28 +495,6 @@ E2E Front__AProgramOfLinux{"Front.AProgramOfLinux", tag{"front"}, [] {
                                        const auto* image = &made->image;
                                        expect(image->missing == std::vector<std::string>{"capget"});
 
-                                       // The program headers lie in memory where the file's header
-                                       // says they lie in the file (M-2): a runner reads them
-                                       // there.
-                                       const auto number = [&](std::size_t at, int count) {
-                                           std::uint64_t out = 0;
-                                           for (int i = count - 1; i >= 0; --i)
-                                               out = out << 8 |
-                                                     std::to_integer<std::uint8_t>(
-                                                         image->bytes[at +
-                                                                      static_cast<std::size_t>(i)]);
-                                           return out;
-                                       };
-                                       const auto headers = number(32, 8);
-                                       bool lie = false;
-                                       for (std::uint64_t i = 0; i < number(56, 2); ++i) {
-                                           const auto at = headers + 56 * i;
-                                           if (number(at, 4) == 1 && headers >= number(at + 8, 8) &&
-                                               headers < number(at + 8, 8) + number(at + 32, 8))
-                                               lie = number(at + 8, 8) == number(at + 16, 8);
-                                       }
-                                       expect(lie);
-
                                        const auto ran = run_in(there, image->bytes, made->library);
                                        expect(fatal(ran.has_value())) << (ran ? "" : ran.error());
                                        expect(*ran == std::format("{}exit 7\n", kPrinted)) << *ran;
@@ -605,6 +591,23 @@ E2E Front__AProgramOfLinux{"Front.AProgramOfLinux", tag{"front"}, [] {
                                                           "exit 7\n",
                                                           at_one ? "misread 21\n" : ""))
                                                << at_one << *ran;
+                                       }
+                                   };
+                               "and what begins as zeros is in its memory, not in its file"_test
+                                   [clang_compiler][lld][node] = [] {
+                                       for (const bool at_one : {false, true}) {
+                                           const auto there = temp_dir();
+                                           const auto made = static_in(there, at_one, "statics",
+                                                                       {"-DZEROS=(64 << 20)"});
+                                           expect(fatal(made.has_value()))
+                                               << at_one << (made ? "" : made.error());
+                                           expect(made->image.bytes.size() < 1u << 20)
+                                               << at_one << made->image.bytes.size();
+                                           const auto ran =
+                                               run_in(there, made->image.bytes, made->library);
+                                           expect(fatal(ran.has_value()))
+                                               << at_one << (ran ? "" : ran.error());
+                                           expect(ran->contains("zeros 1\n")) << at_one << *ran;
                                        }
                                    };
                                "and one that is not as musl has it is refused, and said"_test

@@ -353,8 +353,10 @@ std::string take_note(Image& image, std::span<const std::byte> bytes, std::uint6
         if (owner != 5 || type != 1 || !file.holds(told - kOwner, kOwner + length) ||
             file.u64(told - kOwner) != 0x6362'6b6f)  // "okbc"
             continue;
-        if (length < kNumbers * 8 || !image.systems.empty())
-            return "the note of okbc's front end cannot be read";
+        if (length != kNumbers * 8)
+            return "its front end was another version of okbc: the image is to be made again";
+        if (!image.systems.empty())
+            return "it has two notes of okbc's front end";
         const auto number = [&](std::uint64_t i) { return file.u64(told + 8 * i); };
         System system{.image = {0, image.memory.size()},
                       .find = number(0),
@@ -521,6 +523,16 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
         if (each.flags & kExecutable)
             image.code.push_back({each.address, each.address + each.file_size});
     }
+    // Who finds the image in memory has no file: its header there says where the program headers
+    // lie from its base (M-2).
+    if (span >= 64 && std::ranges::equal(std::span(image.memory).first(64), bytes.first(64)))
+        for (const auto& each : headers)
+            if (each.type == kLoad && headers_at >= each.offset &&
+                headers_at - each.offset < each.file_size) {
+                const auto at = each.address + (headers_at - each.offset);
+                std::memcpy(image.memory.data() + 32, &at, 8);
+                break;
+            }
     for (const auto& each : headers)
         if (each.type == kNote)
             if (const auto said = take_note(image, bytes, each.offset, each.file_size);
@@ -657,8 +669,13 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
     std::map<std::uint64_t, Function> functions;
     std::vector<Range> recorded;
     for (const auto& each : *entries) {
-        if (!image.in_code(each.address))
+        const auto in = std::ranges::find_if(image.code, [&](const Range& code) {
+            return code.holds(each.address);
+        });
+        if (in == image.code.end())
             continue;
+        if (each.size > in->end - each.address)
+            return refuse("T-1", each.address, "the record of a function reaches past its code");
         functions[each.address] = {.address = each.address,
                                    .size = each.size,
                                    .name = {},
