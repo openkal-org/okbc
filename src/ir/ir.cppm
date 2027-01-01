@@ -38,7 +38,8 @@ inline constexpr std::int64_t most = 1024;
 // something, which are read as one; whether it hears that now; and the numbers of the images that
 // lie in each part of the memory (docs/spec/module.md, M-21, M-29, M-26).
 namespace low {
-inline constexpr std::uint64_t lock = 112, hearing = 116, asked = 120, stop = 124, images = 32768;
+inline constexpr std::uint64_t changes = 108, lock = 112, hearing = 116, asked = 120, stop = 124,
+                               images = 32768;
 }  // namespace low
 
 // What an activation keeps in its record for a copy of the program to make it anew with, by number

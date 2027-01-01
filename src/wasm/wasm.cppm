@@ -62,6 +62,7 @@ struct Layout {
     // the runner for a function it does not have (docs/spec/module.md, "Code that a program
     // writes").
     bool written{false};
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> read;  // the code it was made of
     std::vector<std::uint64_t> moved;
     std::vector<Bound> bound;
     std::string soname;

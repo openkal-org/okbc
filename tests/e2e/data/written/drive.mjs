@@ -9,7 +9,7 @@ const [, , programFile, noneFile, ask, given] = process.argv;
 const words = new TextDecoder();
 const said = (module) => JSON.parse(words.decode(WebAssembly.Module.customSections(module, "okbc")[0]));
 const program = new WebAssembly.Module(readFileSync(programFile)), none = new WebAssembly.Module(readFileSync(noneFile));
-const kUnit = 65536, kPart = 262144, kImages = 32768;
+const kUnit = 65536, kPart = 262144, kImages = 32768, kChanges = 108;
 const end = said(program).end, pages = Math.ceil(end / kUnit) + 2048;
 const memory = new WebAssembly.Memory({ initial: pages, maximum: 8192, shared: true });
 const view = () => new DataView(memory.buffer);
@@ -20,8 +20,10 @@ let asked = 0, handed = 0, numbers = 0;
 const regions = new Map();
 const free = [];
 let next = Math.ceil(end / kPart) * kPart;
-// The modules made of the code of a region: of each, the addresses it has.
+// The modules made of the code of a region: of each, where it is entered and the code it was made of.
+const codeOf = (read) => Buffer.concat(Array.from({ length: read.length / 2 }, (_, k) => new Uint8Array(memory.buffer, read[2 * k], read[2 * k + 1] - read[2 * k]).slice()));
 function translated(region, address) {
+    region.modules = region.modules.filter((each) => !each.has.includes(address) || each.code.equals(codeOf(each.read)));
     const found = region.modules.find((each) => each.has.includes(address));
     if (found) return found;
     const name = `${ask}/${++asked}`;
@@ -29,7 +31,7 @@ function translated(region, address) {
     writeFileSync(`${name}.part`, `${region.at} ${address}`), renameSync(`${name}.part`, `${name}.ask`);
     const clock = new Int32Array(new SharedArrayBuffer(4));
     while (!existsSync(`${name}.wasm`)) Atomics.wait(clock, 0, 0, 1);
-    const module = new WebAssembly.Module(readFileSync(`${name}.wasm`)), made = { module, has: said(module).written };
+    const module = new WebAssembly.Module(readFileSync(`${name}.wasm`)), { written: has, read } = said(module), made = { module, has, read, code: codeOf(read) };
     if (!made.has.includes(address)) throw new Error("the module does not have what it was asked for");
     region.modules.push(made);
     return made;
@@ -42,21 +44,26 @@ class Task {
         const okbc = (this.okbc = { memory, room: this.room, started: Number(isCopy), deeper: this.deeper(), at: 0n,
             reach: (number) => this.put(number, none),
             absent: (address) => {
-                const at = Number(address), number = view().getUint16(kImages + 2 * Math.floor(at / kPart), true);
+                const since = Atomics.load(new Int32Array(memory.buffer), kChanges / 4), at = Number(address), number = view().getUint16(kImages + 2 * Math.floor(at / kPart), true);
                 const region = regions.get(number);
                 if (!region?.published) throw new Error("nothing was published at " + at);
-                this.put(number, translated(region, at).module);
+                this.put(number, translated(region, at).module, since);
             } });
         this.exports = new WebAssembly.Instance(program, { okbc, kal: this.kal }).exports;
         this.go = given ? WebAssembly.promising(this.exports["okbc.continue"]) : undefined;
         for (const shared of ["images", "leave", "copy"]) okbc[shared] = this.exports["okbc." + shared];
     }
     // A module of the region numbered so, for the calls of this thread.
-    put(number, module) {
-        if (!this.came.has(module)) this.came.set(module, new WebAssembly.Instance(module, { okbc: { ...this.okbc, started: 1 }, kal: this.kal }).exports["okbc.arrive"]);
+    put(number, module, as_of = 0) {
+        if (!this.came.has(module)) {
+            const since = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+            this.came.set(module, { since, arrive: new WebAssembly.Instance(module, { okbc: { ...this.okbc, started: 1, since }, kal: this.kal }).exports["okbc.arrive"] });
+        }
+        const { since, arrive } = this.came.get(module);
+        since.value = as_of; // it holds as of then
         const images = this.okbc.images;
         if (images.length <= number) images.grow(number + 1 - images.length);
-        images.set(number, this.came.get(module));
+        images.set(number, arrive);
     }
     deeper() {
         if (!given) return () => { throw new Error("no room"); };
@@ -92,12 +99,9 @@ class Task {
                 return BigInt(at);
             },
             kal_exec_publish: (at) => {
-                // Published again it is other code, and what was made of it is nobody's: it has another number (M-33).
-                const word = kImages + (2 * Number(at)) / kPart, number = view().getUint16(word, true), region = regions.get(number);
-                if (region.published) {
-                    regions.delete(number), regions.set(++numbers, { ...region, modules: [] });
-                    view().setUint16(word, numbers, true);
-                }
+                // Published again it may be other code: what was made of it is looked at again (M-33).
+                const region = regions.get(view().getUint16(kImages + (2 * Number(at)) / kPart, true));
+                if (region.published) Atomics.add(new Int32Array(memory.buffer), kChanges / 4, 1);
                 region.published = true;
                 return 0n;
             },

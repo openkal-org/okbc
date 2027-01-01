@@ -164,9 +164,21 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
         });
     if (refused)
         return std::unexpected(std::move(*refused));
-    std::uint64_t reached = 0;  // of written code, whose extent nothing else says
-    for (const auto& each : instructions)
-        reached += each.end - each.begin;
+    // Of written code, whose extent nothing else says: what was read, each part once.
+    std::uint64_t reached = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> parts;
+    if (request.written) {
+        std::ranges::sort(instructions, {}, &image::Range::begin);
+        for (const auto& each : instructions) {
+            const auto begin = lifting->base() + each.begin, end = lifting->base() + each.end;
+            if (parts.empty() || begin > parts.back().second)
+                parts.push_back({begin, end});
+            else
+                parts.back().second = std::max(parts.back().second, end);
+        }
+        for (const auto& [begin, end] : parts)
+            reached += end - begin;
+    }
     const auto narrowed = pass::decide(summaries, decoded, narrowable);
     summaries = {};
 
@@ -215,6 +227,7 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
                         .library = part.library,
                         .copies = request.copies,
                         .written = request.written.has_value(),
+                        .read = std::move(parts),
                         .moved = std::move(memory.moved),
                         .bound = {},
                         .soname = image.soname,

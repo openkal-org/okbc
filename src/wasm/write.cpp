@@ -183,6 +183,10 @@ std::string said(const Layout& layout, const ir::Module& program,
         out += ",\"written\":[";
         for (bool first = true; const auto& [address, function] : callable)
             out += std::format("{}{}", first ? "" : ",", address), first = false;
+        out += "],\"read\":[";
+        for (std::size_t i = 0; i < layout.read.size(); ++i)
+            out +=
+                std::format("{}{},{}", i ? "," : "", layout.read[i].first, layout.read[i].second);
         return out + "]}";
     }
     if (layout.library)
@@ -236,7 +240,7 @@ struct Crosses {
     std::uint32_t element{0};            // of `okbc.elsewhere`
     std::uint8_t table{0}, images{1};    // of the functions of the image, and of the images
     bool resumes{false};                 // the module has the word of a record to go on from
-    std::uint32_t absent{0};             // of written code: the runner's import, M-30
+    std::uint32_t absent{0}, since{0};   // of written code: what the runner gives, M-32
     std::uint32_t word(std::int64_t which) const {
         return first_slot + static_cast<std::uint32_t>(which);
     }
@@ -291,11 +295,13 @@ Code arrive_of(const Crosses& by) {
         get(local), code.byte(0x24), code.u(which);
     };
     if (by.absent) {
-        // Written code that does not have the function asks for it: the runner puts what has it in
-        // the table of the images, and the call is made again.
+        // Written code that does not have the function, or that was made before some code changed,
+        // asks for it: the runner puts what has it in the table of the images, and the call is made
+        // again.
         get(Crossing::address), code.byte(0x10), code.u(by.slot_of);
-        code.byte(0x41), code.s(static_cast<std::int32_t>(by.element));
-        code.op({0x46, 0x04, 0x40});
+        code.byte(0x41), code.s(static_cast<std::int32_t>(by.element)), code.byte(0x46);
+        code.op({0x41, 0, 0xfe, 0x10, 2}), code.u(ir::low::changes);  // i32.atomic.load
+        code.byte(0x23), code.u(by.since), code.op({0x47, 0x72, 0x04, 0x40});
         get(Crossing::address), code.byte(0x10), code.u(by.absent);
         for (std::uint32_t k = 0; k < Crossing::count; ++k)
             get(k);
@@ -631,8 +637,12 @@ struct Writing::State {
     std::uint32_t main_global() const {
         return layout.library ? kAt + 1 : kAt;
     }
+    std::uint32_t
+    since_global() const {  // of written code: as of which changes it is known to hold
+        return main_global();
+    }
     std::uint32_t base_global() const {
-        return main_global() + layout.hears;
+        return main_global() + layout.hears + layout.written;
     }
     std::uint32_t first_slot() const {
         return base_global() + 3;
@@ -1103,13 +1113,14 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
                           .table = state.table(),
                           .images = static_cast<std::uint8_t>(1 - state.table()),
                           .resumes = copies,
-                          .absent = layout.written ? reach + 1 : 0};
+                          .absent = layout.written ? reach + 1 : 0,
+                          .since = state.since_global()};
     if (shares)
         bodies.push_back(elsewhere_of(crosses)), bodies.push_back(arrive_of(crosses));
     bodies.push_back(std::move(renews));
 
     Code import_section;
-    import_section.u(imports + 3 + layout.hears + (layout.library ? 4 : 0));
+    import_section.u(imports + 3 + layout.hears + layout.written + (layout.library ? 4 : 0));
     {
         // A library is placed in a memory that has room for it.
         const auto pages = layout.library ? 1 : (layout.end + 65535) / 65536;
@@ -1145,6 +1156,10 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         import_section.op({0x04, 0x00}), import_section.u(tag_type);
         import_section.name("okbc"), import_section.name("copy");
         import_section.op({0x04, 0x00}), import_section.u(copy_type);
+    }
+    if (layout.written) {
+        import_section.name("okbc"), import_section.name("since");
+        import_section.op({0x03, 0x7f, 0x01});
     }
     if (layout.hears) {
         import_section.name("okbc"), import_section.name("main");

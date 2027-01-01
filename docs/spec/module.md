@@ -20,6 +20,7 @@ these words:
 | At | |
 |---|---|
 | 112 | a lock under which 16 bytes are changed as one, which WebAssembly has no operation for |
+| 108 | counts the changes of code that the program writes (M-33) |
 | 116 | not 0 while a handler runs at a turn of a loop (M-29) |
 | 120 | the word that says that the program is asked for something (M-29) |
 | 124 | the word that stops the program (M-21) |
@@ -104,10 +105,10 @@ opened library does, and M-22 to M-28 hold for it but for the following.
 
 | | |
 |---|---|
-| M-30 | Its addresses are those of the memory: `okbc.at` is 0. It brings nothing to the memory, and reads there what the program reads of its code. Its custom section has `written`, a list of the address it is entered at, and neither `library`, `needed` nor `bound`. |
+| M-30 | Its addresses are those of the memory: `okbc.at` is 0. It brings nothing to the memory, and reads there what the program reads of its code. Its custom section has `written`, a list of the address it is entered at, and `read`, the code it was made of, and neither `library`, `needed` nor `bound`. |
 | M-31 | The memory lies in parts of 262144 bytes that hold nothing else, and the runner writes their number (M-25) when it gives the memory to the program. What `okbc.reach` puts in the table for that number is any module made of that code. One made without an entry has no function, and serves for every such number. |
-| M-32 | Where such a module is called at an address it does not have, it calls the import `okbc.absent(address: i64)`. The runner puts in `okbc.images`, at the number of that part, the `okbc.arrive` of the module that is entered there, and has it made where there is none. The module then makes the call again. The code has to be published (`kal_exec_publish`) by then; a runner that has nothing for the address ends the program. |
-| M-33 | A module holds for the bytes it was made of. Memory that is published again takes another number. Memory that is given back takes the number 0, and is given out again under another. |
+| M-32 | Where such a module is called at an address it does not have, or after code has changed, it calls the import `okbc.absent(address: i64)`. The runner puts in `okbc.images`, at the number of that part, the `okbc.arrive` of a module that is entered there and was made of the code as it is, and has one made where there is none. The module then makes the call again. The code has to be published (`kal_exec_publish`) by then; a runner that has nothing for the address ends the program. |
+| M-33 | Code may change. The word (`i32`) at 108 counts the changes: every module adds to it where the program executes `IC IVAU`, which a processor asks for before code that was written anew is run, and the runner where memory is published again. A module of written code imports `okbc.since`, a mutable global (`i32`) of each instance, and holds while that is what the word is. The runner reads the word, compares the bytes named under `read` with those the module was made of, and sets the global to what it read. Who is in such code as it changes goes on in what it was. Memory that is given back takes the number 0 (M-25), and is given out again under another. |
 
 A program translated from an image that imports `kal_exec_publish` or `kal_exec_publish_part` has what M-28 says of one
 that opens libraries.
@@ -176,7 +177,8 @@ A custom section `okbc` holds JSON:
 | `asked` | the address of the word that says that the program is asked for something, where the module looks at it (M-29) |
 | `imports` | the names imported as `kal.<name>` |
 | `opens` | true where the program may open libraries (M-28) |
-| `written` | of code that a program wrote: a list of the address it is entered at, empty where it has nothing (M-30); no key after this one is there then |
+| `written` | of code that a program wrote: a list of the address it is entered at, empty where it has nothing (M-30); of the keys after this one only the next is there then |
+| `read` | of the same: `[address, address, …]`, the beginning and the end of each part of the code it was made of |
 | `library` | of a library that is opened: the name others need it by, which may be empty; a program does not have the key |
 | `needed` | of such a library, and of a program that was translated without libraries it needs: their names |
 | `bound` | of the same: `[{"name": …, "weak": true, "version": …, "own": address, "at": [address, …]}]`: the names of other images and the words their addresses are added to (M-24); `weak`, `version` and `own` only where there is such |

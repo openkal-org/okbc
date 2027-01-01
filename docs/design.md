@@ -199,11 +199,14 @@ calls through it.
 - What it goes to beside is called by its address, as from an image. The registers that no call hands over lie below the
   stack pointer then, for the entry of a callback, or for a place of the code that was not seen to be one.
 - A module of it has no data and no map of addresses.
+- Code is written where other code was. A processor is asked to forget it then, by an instruction (`IC IVAU`), and a
+  module counts that in a word. Where the count is another than when a module was last known to hold, its runner
+  compares the bytes that it was made of.
 
-A module of a small function takes 1 ms to make and has 3.5 KB, most of it what every module has. Run so, the code that
-PCRE2 compiles 37 patterns of every kind to matches as on a processor. Over 36 MB of text GNU grep takes 1.4 to 1.9 times
-as long with it as natively, and 3 to 23 times as long without. What is not there yet: code that is changed after it was
-run, where nobody publishes it again; and the switches of an interpreter, whose cases are entered one by one.
+A module of a small function takes 1 ms to make and has 3.5 KB, most of it what every module has. Run so in a page, by way
+of a trial of its C library, the compiler of PCRE2 10.49 passes that library's own tests, with characters of 8, 16 and 32
+bits; and over 36 MB of text GNU grep takes 1.4 to 1.9 times as long with it as natively, and 3 to 23 times as long
+without. What is not there yet: the switches of an interpreter, whose cases are entered one by one.
 
 ## One output
 

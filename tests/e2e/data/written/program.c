@@ -45,11 +45,22 @@ PIECE(answers);
 extern const unsigned goes_on_there[];
 extern void receives(void);
 
+// Before code that was written anew is run, a processor is asked to forget what it has of it.
+static void forgotten(void* from, u64 size) {
+    for (char* at = from; at < (char*)from + size; at += 64)
+        __asm__ volatile("dc cvau, %0\n dsb ish\n ic ivau, %0\n dsb ish\n isb" : : "r"(at) : "memory");
+}
 #ifdef NATIVE
 void writable(void* region, u64 size);
+static void flushed(void* from, u64 size) {
+    forgotten(from, size), kal_exec_publish(from, size);
+}
 #else  // what runs here is a module of the code, and the memory is written as any
 static void writable(void* region, u64 size) {
     (void)region, (void)size;
+}
+static void flushed(void* from, u64 size) {
+    forgotten(from, size);
 }
 #endif
 
@@ -161,6 +172,11 @@ void cases(void) {
         writable(region, region_size);
         region[0] += 100 << 5;
         publish(region);
+        number("answers", ((long (*)(void))region)());
+        // And as a program does that has memory it may write and run at once.
+        writable(region, region_size);
+        region[0] += 100 << 5;
+        flushed(region, 4);
         number("answers", ((long (*)(void))region)());
         kal_exec_free(region, region_size);
     }
