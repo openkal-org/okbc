@@ -13,6 +13,7 @@ void number(const char* name, long value);
 long twice(long value);
 long back(long depth, double with);
 int copy(void);
+void abort(void);
 
 static long counter = 5;
 static long* const own = &counter;  // a word that moves with the library
@@ -73,10 +74,27 @@ long switched(long which) {
     }
 }
 
+// What a thread has of the variables of this image, as a front end has it: the function lies where
+// the note says, a module calls it once for each thread, and keeps what it gives.
+static long mine;
+__attribute__((noinline, section(".area"))) static long* area(void) {
+    long* at = &mine;
+    __asm__("" : "+r"(at));
+    return at;
+}
+#ifdef NOTED
+__asm__(".section .note.okbc, \"a\", %note\n.p2align 2\n"
+        ".word 5, 88, 1\n.asciz \"okbc\"\n.p2align 2\n"
+        ".xword 0x200000\n.zero 80\n"
+        ".previous\n");
+#endif
+
 // The library and the program call each other, a level each.
 long forth(long depth, double with) {
     if (depth <= 0)
         return (long)(with * 4);
+    if (area() != &mine)
+        number("not the library's own", depth), abort();
     const long got = back(depth - 1, with + 0.25);
     shared += depth & 1;
     return got + 1;

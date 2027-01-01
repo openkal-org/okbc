@@ -1,6 +1,6 @@
 // Runs a program that opens a library, as a runner does (docs/spec/module.md): one engine thread
-// for a program, another instance for each copy of it, made in the memory the caller left, which is
-// put back when the copy has ended.
+// for a program, and further instances: for each copy of it, made in the memory the caller left,
+// which is put back when the copy has ended, and for each engine stack that a call goes on upon.
 //
 //   node drive.mjs PROGRAM LIBRARY [ROOM]     ROOM: the bytes of engine stack an instance is given
 import { readFileSync } from "node:fs";
@@ -26,10 +26,10 @@ const came = [program];
 let at = 0;
 
 class Task {
-    constructor(isCopy) {
+    constructor(started) {
         this.room = new WebAssembly.Global({ value: "i32", mutable: true }, given ? Number(given) : 0x7fffffff);
         this.kal = this.names();
-        const okbc = this.okbc = { memory, room: this.room, started: Number(isCopy), deeper: this.deeper(), reach: (number) => this.reach(number) };
+        const okbc = this.okbc = { memory, room: this.room, started, deeper: this.deeper(), reach: (number) => this.reach(number) };
         this.exports = new WebAssembly.Instance(program.module, { okbc, kal: this.kal }).exports;
         this.go = given ? WebAssembly.promising(this.exports["okbc.continue"]) : undefined;
         for (const shared of ["images", "leave", "copy"]) okbc[shared] = this.exports["okbc." + shared];
@@ -48,12 +48,9 @@ class Task {
     deeper() {
         if (!given) return () => { throw new Error("no room"); };
         return new WebAssembly.Suspending(async (block) => {
-            const left = this.room.value;
-            this.room.value = Number(given);
             ++handed;
             await undefined; // the stack that asked is set aside first, so that this one does not pile up on it
-            await this.go(block);
-            this.room.value = left;
+            await (this.next ??= new Task(1)).go(block);
         });
     }
     // The functions between two words of the dynamic section, each called on the caller's stack.
@@ -82,7 +79,7 @@ class Task {
             },
             kal_exit: () => { throw ended; },
             kal_space_start: (entry, argument, stack) => {
-                const left = new Uint8Array(memory.buffer).slice(), child = new Task(true);
+                const left = new Uint8Array(memory.buffer).slice(), child = new Task(1);
                 try { child.enter(entry, argument, 0n, stack, this.exports["okbc.thread"].value); } catch (error) { if (error !== ended) throw error; }
                 new Uint8Array(memory.buffer).set(left);
                 return 0n;
@@ -112,7 +109,7 @@ class Task {
     }
 }
 
-const main = new Task(false);
+const main = new Task(0);
 const enter = given ? WebAssembly.promising(main.exports["okbc.enter"]) : main.exports["okbc.enter"];
 try { await enter(main.exports["okbc.entry"].value, 0n, 0n, BigInt(pages * kUnit - 16), 0n); } catch (error) { if (error !== ended) throw error; }
 process.stderr.write(`handed on ${handed}, came to a thread ${crossed}\n`);

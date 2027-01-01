@@ -45,10 +45,27 @@ OFFERED void abort(void) {
     number("aborted", 0);
     kal_exit(4);
 }
+// What a thread has of the variables of this image, as a front end has it: the function lies where
+// the note says, a module calls it once for each thread, and keeps what it gives.
+static long mine;
+__attribute__((noinline, section(".area"))) static long* area(void) {
+    long* at = &mine;
+    __asm__("" : "+r"(at));
+    return at;
+}
+#ifdef NOTED
+__asm__(".section .note.okbc, \"a\", %note\n.p2align 2\n"
+        ".word 5, 88, 1\n.asciz \"okbc\"\n.p2align 2\n"
+        ".xword 0x200000\n.zero 80\n"
+        ".previous\n");
+#endif
+
 static long (*forth)(long, double);
 OFFERED long back(long depth, double with) {
     if (depth <= 0)
         return (long)(with * 8);
+    if (area() != &mine)
+        number("not the program's own", depth), kal_exit(5);
     const long got = forth(depth - 1, with + 0.5);
     shared += depth & 1;
     return got + 2;

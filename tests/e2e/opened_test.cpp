@@ -53,11 +53,15 @@ void translate(const std::filesystem::path& file) {
 }
 
 // The program and the library it opens, calling each other `deep` levels, with so much `room` of an
-// engine stack where that is said: what they print, and what the driver says of the way.
+// engine stack where that is said: what they print, and what the driver says of the way. `noted`
+// says which of the two images tell where a thread's variables are: a module has a word for that.
 struct Printed {
     std::string processor, translated, noted;
 };
-Printed both_ways(int deep, std::string_view room = {}) {
+struct Noted {
+    bool program{false}, library{false};
+};
+Printed both_ways(int deep, std::string_view room = {}, Noted noted = {}) {
     const auto there = temp_dir();
     const auto run = [&](std::vector<std::string> argv) {
         auto ran = e2e::run({.argv = argv, .cwd = there, .timeout = std::chrono::minutes{2}});
@@ -65,7 +69,7 @@ Printed both_ways(int deep, std::string_view room = {}) {
         return ran;
     };
     const auto build = [&](std::initializer_list<std::string_view> flags,
-                           std::initializer_list<std::string_view> sources) {
+                           std::initializer_list<std::string_view> sources, bool is_noted = false) {
         std::vector<std::string> argv{"clang",
                                       "--no-default-config",
                                       "--target=aarch64-linux-gnu",
@@ -80,6 +84,8 @@ Printed both_ways(int deep, std::string_view room = {}) {
                                       "-mbranch-protection=bti",
                                       "-fno-optimize-sibling-calls",
                                       std::format("-DDEEP={}", deep)};
+        if (is_noted)
+            argv.insert(argv.end(), {"-DNOTED", "-Wl,--section-start=.area=0x200000"});
         for (const auto each : flags)
             argv.emplace_back(each);
         for (const auto each : sources)
@@ -94,10 +100,10 @@ Printed both_ways(int deep, std::string_view room = {}) {
            "opened/library.s", "jumps/jump.s"});
     build({"-fPIC", "-shared", "-fvisibility=hidden", kSetjmp, "-Wl,-e,_start",
            "-Wl,-z,max-page-size=65536", "-Wl,--eh-frame-hdr", "-o", "program.oke"},
-          {"program/image.c", "program/note.s", "opened/program.c", "jumps/jump.s"});
+          {"program/image.c", "program/note.s", "opened/program.c", "jumps/jump.s"}, noted.program);
     build({"-fPIC", "-shared", "-Wl,-soname,library.okso", "-Wl,-z,max-page-size=65536",
            "-Wl,--eh-frame-hdr", "-o", "library.okso"},
-          {"program/note.s", "opened/library.c", "opened/library.s"});
+          {"program/note.s", "opened/library.c", "opened/library.s"}, noted.library);
     translate(there / "program.oke"), translate(there / "library.okso");
 
     const auto processor = is_linux_of_aarch64()
@@ -133,12 +139,20 @@ E2E Library__IsOpenedAsTheProgramRuns{"Library.IsOpenedAsTheProgramRuns", tag{"t
 
                                           "calls deeper than an engine stack go on elsewhere, in either"_test
                                               [clang_compiler][lld][linux_processor][node] = [] {
-                                                  const auto printed = both_ways(60'000, "65536");
-                                                  expect(printed.translated == printed.processor)
-                                                      << printed.translated
-                                                      << "\nand the processor:\n"
-                                                      << printed.processor;
-                                                  expect(!printed.noted.contains("handed on 0,"))
-                                                      << printed.noted;
+                                                  for (const auto noted :
+                                                       {Noted{}, Noted{.program = true},
+                                                        Noted{.library = true},
+                                                        Noted{true, true}}) {
+                                                      const auto printed =
+                                                          both_ways(60'000, "65536", noted);
+                                                      expect(printed.translated ==
+                                                             printed.processor)
+                                                          << printed.translated
+                                                          << "\nand the processor:\n"
+                                                          << printed.processor;
+                                                      expect(
+                                                          !printed.noted.contains("handed on 0,"))
+                                                          << printed.noted;
+                                                  }
                                               };
                                       }};

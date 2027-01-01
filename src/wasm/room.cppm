@@ -18,15 +18,20 @@ struct Handed {
 };
 
 // The global words of a task, as the writer numbers them: the first, how many, and which of them
-// are vectors.
+// are vectors. A block has those before `ir::word::areas`, whether the module has all of them or
+// not; what a thread has of the variables of an image is the module's own to know.
 struct Words {
     std::uint32_t first{0}, count{0};
-    static bool vector(std::uint32_t word) {
+    static constexpr std::uint32_t handed_on = ir::word::areas;
+    static constexpr bool vector(std::uint32_t word) {
         return word >= 1 && word <= 8;
     }
-    Handed handed() const {
+    bool has(std::uint32_t word) const {
+        return word < count;
+    }
+    static constexpr Handed handed() {
         std::uint32_t at = Handed::words;
-        for (std::uint32_t word = 0; word < count; ++word)
+        for (std::uint32_t word = 0; word < handed_on; ++word)
             at += vector(word) ? 16 : 8;
         return {.results = at, .status = at + 16, .payload = at + 24, .size = at + 56};
     }
