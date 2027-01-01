@@ -84,10 +84,10 @@ std::expected<Image, Refusal> merge(Image whole, std::vector<Image> libraries) {
     if (end > (std::uint64_t{1} << 31))
         return std::unexpected(
             Refusal{{}, 0, "the program and what it needs take more than 2 GiB"});
-    std::unordered_map<std::string, std::uint64_t> defined;
+    std::unordered_map<std::string, Definition> defined;
     for (std::size_t i = 0; i < images.size(); ++i)
-        for (const auto& [name, address] : images[i]->defined)
-            defined.try_emplace(name, address + at[i]);
+        for (const auto& [name, each] : images[i]->defined)
+            defined.try_emplace(name, Definition{each.address + at[i], each.weak});
 
     std::vector<Import> imports;
     std::unordered_map<std::string, std::uint32_t> numbers;
@@ -97,13 +97,23 @@ std::expected<Image, Refusal> merge(Image whole, std::vector<Image> libraries) {
         auto& image = *images[i];
         const auto shift = at[i];
         for (auto& pointer : image.pointers) {
+            // What a library defines weakly the program may have its own of, for all of them.
+            if (pointer.weak != kNone) {
+                const auto& name = image.weak[pointer.weak];
+                const auto its = whole.defined.find(name);
+                pointer.weak = kNone;
+                if (i > 0 && its != whole.defined.end() && !its->second.weak) {
+                    pointer.value += its->second.address - image.defined.at(name).address;
+                    continue;
+                }
+            }
             if (pointer.import_index != kNone) {
                 const auto& imported = image.imports[pointer.import_index];
-                if (const auto found = defined.find(imported.name); found != defined.end()) {
-                    pointer.value += found->second, pointer.import_index = kNone;
+                if (const auto* found = find(defined, imported.name, imported.version)) {
+                    pointer.value += found->address, pointer.import_index = kNone;
                 } else {
                     const auto [number, is_new] =
-                        numbers.try_emplace(imported.name,
+                        numbers.try_emplace(imported.name + "@" + imported.version,
                                             static_cast<std::uint32_t>(imports.size()));
                     if (is_new)
                         imports.push_back(imported);
@@ -163,11 +173,20 @@ std::expected<Image, Refusal> merge(Image whole, std::vector<Image> libraries) {
             whole.exports.push_back({each.name, each.address + shift});
         for (const auto& [address, name] : library.names)
             whole.names.try_emplace(address + shift, name);
+        for (auto each : library.systems) {
+            each.image.begin += shift, each.image.end += shift;
+            for (auto* address :
+                 {&each.find, &each.leave, &each.own, &each.named, &each.call, &each.told})
+                *address += *address ? shift : 0;
+            whole.systems.push_back(each);
+        }
         whole.openkal = whole.openkal && library.openkal;
         whole.libraries.push_back({library.soname, shift, library.digest});
     }
+    whole.weak.clear();
     whole.imports = std::move(imports);
     whole.pointers = std::move(pointers);
+    whole.defined = std::move(defined);
 
     // What runs before and after: the libraries', those a later one needs first, and then the
     // program's.

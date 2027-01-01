@@ -346,7 +346,8 @@ private:
                 if (each.result_count != 1)
                     continue;
                 const auto value = each.result;
-                if (each.op == Op::constant || (each.op == Op::vector && uses_[value] <= 1)) {
+                if (each.op == Op::constant || each.op == Op::place ||
+                    (each.op == Op::vector && uses_[value] <= 1)) {
                     constant_[value] = true;
                     continue;
                 }
@@ -383,7 +384,13 @@ private:
     // Whether a value is a constant, which is written again wherever it is used.
     bool rewritten(Value value) const {
         const auto* const made = made_[value];
-        return made && (made->op == Op::constant || (made->op == Op::vector && uses_[value] <= 1));
+        return made && (made->op == Op::constant || made->op == Op::place ||
+                        (made->op == Op::vector && uses_[value] <= 1));
+    }
+    // Whether its bits are known here: an address of a placed image is written again as a constant
+    // is, and is not one.
+    bool known(Value value) const {
+        return constant_[value] && made_[value]->op == Op::constant;
     }
     bool needs_local(Value value) const {
         return !inlined_[value] && !constant_[value] && (uses_[value] > 0 || (live_param_[value]));
@@ -772,7 +779,7 @@ private:
         code_.op({0x04, 0x40});
         for (std::size_t k = 0; k < f_.resumes.size(); ++k) {
             get_local(address_);
-            code_.byte(0x42), code_.s(static_cast<std::int64_t>(f_.resumes[k]));
+            code_.address_wide(f_.resumes[k], indices_.placed);
             code_.byte(0x51);
             code_.op({0x04, 0x40});
             code_.byte(0x41), code_.s(static_cast<std::int32_t>(k + 1));
@@ -810,10 +817,9 @@ private:
         code_.op({0x07, 0x01});  // catch, of the second tag: where the last record is
         const auto count = static_cast<std::uint32_t>(slots_.size());
         const auto size = header() + 8 * count;
-        const auto start = static_cast<std::int32_t>(f_.address);
         const bool with_site = count && slots_.front() == ir::record::site;
         if (f_.resumes.empty()) {  // by a function of the module, the same for every such
-            code_.byte(0x41), code_.s(start);
+            code_.address(f_.address, indices_.placed);
             for (std::uint32_t i = 0; i < count; ++i)
                 held_value(i);
             records_.push_back(writes_record(count, with_site));
@@ -834,7 +840,9 @@ private:
                 get_local(place_);
                 code_.byte(0x41), code_.s(value), code_.byte(0x36), memarg(4, at);
             };
-            number(0, start | 1), number(4, static_cast<std::int32_t>(size));
+            get_local(place_), code_.address(f_.address + 1, indices_.placed);
+            code_.byte(0x36), memarg(4, 0);
+            number(4, static_cast<std::int32_t>(size));
             number(8, static_cast<std::int32_t>(*std::ranges::max_element(f_.resumes) - f_.address +
                                                 1));
             get_local(place_), get_local(entry_), code_.byte(0x37), memarg(8, 16);
@@ -864,6 +872,8 @@ private:
     }
 
     void constant(const ir::Instruction& each) {
+        if (each.op == Op::place)
+            return code_.address_wide(static_cast<std::uint64_t>(each.immediate), indices_.placed);
         switch (each.type) {
             case Type::i32:
                 code_.byte(0x41), code_.s(static_cast<std::int32_t>(each.immediate));
@@ -909,7 +919,8 @@ private:
         if (f_.values[v] == Type::i32)
             return value(v);
         if (constant_[v]) {
-            code_.byte(0x41), code_.s(static_cast<std::int32_t>(made_[v]->immediate));
+            code_.address(static_cast<std::uint64_t>(made_[v]->immediate),
+                          made_[v]->op == Op::place ? indices_.placed : std::nullopt);
             return;
         }
         if (inlined_[v]) {
@@ -933,7 +944,7 @@ private:
                 case Op::bit_xor:
                     return halves(0x73);
                 case Op::shl:
-                    if (constant_[operands[1]] &&
+                    if (known(operands[1]) &&
                         static_cast<std::uint64_t>(made_[operands[1]]->immediate) < 32)
                         return halves(0x74);
                     break;
@@ -960,6 +971,14 @@ private:
 
     // The address of an access: the operand, and what of the offset wasm's cannot carry.
     std::uint64_t address(Value v, std::int64_t offset) {
+        // Of an image that is placed, where it is and how far from there.
+        if (constant_[v] && made_[v]->op == Op::place && indices_.placed) {
+            const auto at = made_[v]->immediate + offset;
+            if (made_[v]->immediate >= 0 && at >= 0 && at < 0x8000'0000ll) {
+                code_.byte(0x23), code_.u(*indices_.placed), code_.byte(0xa7);
+                return static_cast<std::uint64_t>(at);
+            }
+        }
         narrow(v);
         if (offset >= 0 && offset <= 0xffff'ffffll)
             return static_cast<std::uint64_t>(offset);
@@ -997,7 +1016,7 @@ private:
             const auto operands = f_.operands_of(each);
             if (comparison(each.op, false, false)) {
                 const bool wide = f_.values[operands[0]] == Type::i64;
-                const bool to_zero = constant_[operands[1]] && made_[operands[1]]->immediate == 0;
+                const bool to_zero = known(operands[1]) && made_[operands[1]]->immediate == 0;
                 if (to_zero && (each.op == Op::eq || each.op == Op::ne)) {
                     const bool wants_zero = (each.op == Op::eq) != opposite;
                     if (!wants_zero && !wide)
@@ -1131,7 +1150,9 @@ private:
     void tree(Block x) {
         if (header_[x]) {
             open(0x03, {Frame::loop, x});
-            code_.stops();
+            if (!std::ranges::contains(f_.instructions_of(f_.blocks[x]), Op::hear,
+                                       &ir::Instruction::op))
+                code_.stops();
             steps_.push_back({Step::close});
         }
         for (const Block child : children_[x]) {
@@ -1393,6 +1414,7 @@ void Writer::operation(const ir::Instruction& each) {
     };
     switch (each.op) {
         case Op::constant:
+        case Op::place:
             constant(each);
             break;
         case Op::vector:
@@ -1504,8 +1526,7 @@ void Writer::operation(const ir::Instruction& each) {
         case Op::le_u:
             {
                 const bool of_wide = f_.values[operands[0]] == Type::i64;
-                if (each.op == Op::eq && constant_[operands[1]] &&
-                    made_[operands[1]]->immediate == 0) {
+                if (each.op == Op::eq && known(operands[1]) && made_[operands[1]]->immediate == 0) {
                     value(operands[0]);
                     code_.byte(of_wide ? 0x50 : 0x45);
                     break;
@@ -1660,6 +1681,14 @@ void Writer::operation(const ir::Instruction& each) {
             all();
             code_.op({0x08, 0x00});  // throw
             break;
+        case Op::hear:
+            static_assert(ir::low::asked + 4 == ir::low::stop);  // both, in one
+            code_.op({0x41, 0, 0x29, 3, kAsked, 0x50, 0x45, 0x04, 0x40});
+            value(operands[0]);
+            code_.address_wide(static_cast<std::uint64_t>(each.immediate), indices_.placed);
+            code_.byte(0x10), code_.u(indices_.hear);
+            code_.byte(0x0b);
+            break;
         case Op::hold:
             {
                 const auto v = operands[0];
@@ -1724,7 +1753,7 @@ void Writer::operation(const ir::Instruction& each) {
                 value(operands[0]);
                 code_.byte(0x10), code_.u(indices_.slot_of);
                 code_.byte(0x11), code_.u(type_of_(program_.signatures[each.callee])),
-                    code_.byte(0);
+                    code_.byte(indices_.table);
                 break;
             }
         case Op::f_add:

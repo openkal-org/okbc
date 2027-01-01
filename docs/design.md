@@ -78,19 +78,69 @@ and `status` print under Node what they print natively, the names of the commits
 The image is then translated with the libraries it needs, given with `--with` once more: they and the image are one
 module ([spec/module.md](spec/module.md), Libraries).
 
-A library's thread-local variables are kept by the C library's keys. A library built with PIC reaches each through a
-descriptor (`R_AARCH64_TLSDESC`): a function and an argument, the function called keeping every register but x0, x30
-and the flags. The front end writes each descriptor as two words, a function of its own, by a relocation like any
-other, and the variable's offset in the library's block. The function finds the calling thread's block with
-`pthread_getspecific`, makes it at the thread's first use (the data of `PT_TLS` copied, the rest zero, freed when the
-thread ends), and gives what, added to the thread pointer, is the variable's address. The image keeps no `PT_TLS`.
-Alignment above 16, a variable of another image, the initial-exec and local-exec forms and `__tls_get_addr` are refused,
-and the reason says which; so is a program with thread-local variables of its own, which reaches them at offsets fixed
-in its code.
+The library has some names that musl has under two only once (`__isoc99_sscanf`, `__xpg_strerror_r`): the second is
+bound to it. `atexit` and `pthread_atfork`, which a C library leaves to the files each image begins with, are functions
+of the front end's over `__cxa_atexit` and `__register_atfork`.
 
-What this front end does not give: signals are those of openkal, which has none; and a library loaded while the
-program runs (`dlopen`) is not there, as every part of the module is given when it is translated. Python's extension
-modules are such libraries.
+### What a program has of its system by its own instructions
+
+An image has no storage of threads, no thread pointer of its own and no system calls. What the program has of them is
+written anew, and a note says where (the last section of [spec/images.md](spec/images.md)).
+
+What a thread has of one image's variables is its area: 16 bytes that the processor's ABI leaves to a system, then the
+variables as the linker laid them out. An area is found with `pthread_getspecific` and made where the thread first asks
+for it: memory of openkal's (`kal_alloc`), for a program may have an allocator of its own that has such variables; the
+data of `PT_TLS` copied, the rest zero. It is given back in the last round of the thread's destructors, which may use
+the variables until then. Code comes to a variable in one of three ways.
+
+- At an offset from the thread pointer that stands in the code (local-exec: a program's own) or in a word of the image
+  (initial-exec: an allocator's). The thread pointer that such an image reads is then the beginning of its area. Each
+  `mrs` of it is made a branch to five instructions that find the area, leave everything else as it was, and go back.
+- Through a descriptor (`R_AARCH64_TLSDESC`), as libraries are built: a function and an argument, the function called
+  keeping every register but x0, x30 and the flags, which gives the variable's offset from the thread pointer. The
+  function is the front end's own, by a relocation like any other, and the argument the variable's offset in the area.
+- A variable of another image, by a name. An image offers each variable that others may name as a function that gives
+  its address, `okbc.thread.` and the variable's name. A program that has another's variable at a fixed offset, as every
+  one that uses `std::call_once` has two of libstdc++'s, has room for it in its own area and offers it itself; a
+  library's offer is weak and gives way to that. This takes that the variable begins as zeros.
+
+A system call (`svc`) is the C library's `syscall` instead, with the error as the system gives it. Most programs of
+Rust make some calls so.
+
+Refused, with the reason: a library that has another image's variable at a fixed offset, such a variable that begins
+with a value, `__tls_get_addr`, and a program with thread-local variables that sets the thread pointer itself.
+
+A translation reads each replaced instruction as what it was. The thread's area is a word of the task
+([spec/okir.md](spec/okir.md)), asked for once; reading the thread pointer is then reading that word, and a
+descriptor's call a sum. Translated as the calls they are, of functions that keep every register in memory, they take
+half of Python's time: its calls, attributes, strings, errors and lists are 2.6 to 4 times as fast this way.
+
+A linker moves an instruction out of line to go round an erratum of a processor (843419, 835769): a branch to the
+instruction and a branch back. It is read where it was.
+
+What this front end does not give: signals are those of openkal, which has none.
+
+## A library that is opened
+
+A library that the program opens as it runs (`dlopen`) is an image of its own, a `.so` made into one by `--to oke`, and
+is translated by itself ([spec/module.md](spec/module.md), M-22 to M-28). Its translation does not depend on the program:
+it is made once, kept under the library's own digest and used by every program.
+
+- Its addresses are counted from where it is placed, an imported constant. An instance of a module has one place, so a
+  second placement is a second instance of the same compiled module.
+- The words of a task that a module keeps in globals (the vector arguments beyond the first, the frame, the link) are
+  each module's own, and are handed over where a call goes from one image into another. Shared by all modules, which an
+  engine takes as exported globals, they made programs slower that open nothing: by 5 to 58 % in WebKit and by 7 to 29 %
+  in Firefox.
+- A call through a pointer looks the address up in the map of its own image, as before. What is not there goes through
+  one more function, which finds the image in a table by the address; so a program pays nothing for libraries until it
+  calls one.
+- A jump out of activations goes through both (C++ exceptions, `longjmp`): the exception of WebAssembly is one tag,
+  which the program exports.
+
+Opening a library that the worker has compiled takes 0.2 to 0.6 ms in Node. Python 3.15 of Alpine Linux with 58
+extension modules, each translated by itself, begins and imports ten of them in 190 ms the first time and in 67 to 90 ms
+later.
 
 ## One output
 
@@ -173,17 +223,30 @@ instructions that only leaves values behind is found from the caller's side: som
 call does not give back is read after the call. After a run, a later call may take such a register as an argument where
 the function called reads it before writing it, and a call through an address may take any.
 
-A function found so is put in at each direct call and branch that reaches it, where `ret` is what follows the call. It
-must be one straight run of at most 256 instructions, save no activation and have no landing pad; runs that call
-others have those put in, to eight deep. Where it cannot be put in, the place is reported and traps (T-7 of
-[spec/images.md](spec/images.md)).
+A function found so that is one straight run of at most 256 instructions is put in at each direct call and branch that
+reaches it, where `ret` is what follows the call; runs that call others have those put in, to eight deep.
+
+Assembly written by hand keeps no convention in more ways. A part with a loop is called with its state in any
+registers; a function ends where the next begins and goes on into it; a part takes back from the frame what the part
+before it saved, and takes the frame down. Such a function is handed its registers through the memory. Every register
+that it, or a function it goes on to, reads or writes has a place in a record of 768 bytes that ends at the stack
+pointer, where no function has anything. The caller writes them there before the call, the function reads them where
+it begins and writes them where it returns, and the caller takes them back. Registers that pass arguments come as
+arguments do, so that the function can be called through an address as well. A function that goes on to another leaves
+the writing to it, and that one is handed all that the first is. Where a part takes down a frame that it did not
+make, the stack pointer of its caller moves by as much. A copy of the program (`fork`) that begins beneath such a
+function takes the registers back in the same way.
+
+Refused, at the place, which traps (T-7 of [spec/images.md](spec/images.md)): a function that keeps no convention and
+saves an activation, has a landing pad, or moves the stack pointer by more on one way than on another; and, in a
+program that makes copies of itself, one that goes on to where it is not handed what it was.
 
 Of a single run what is found is so, for it has one way through it, and an outliner makes nothing else. A function
 with branches is followed on every way through it, taken or not: compiled code reads a register it has not written on
 a way that is never taken. So such a function is proved to break the convention only by what it reads before its first
 branch and by a register it changes without saving it. What else is found of it cannot be told; it is taken to keep the
-convention there, and the number of such functions is reported. A caller takes nothing on from a function it calls that
-is not put in, so no judgement spreads along the calls.
+convention there, and the number of such functions is reported. What a function is proved to read and to change, one
+that calls it reads and changes as well, up to the one that saves the register.
 
 In an image with no such functions a few small ones are put in as well: one that leaves a value in a register that a
 later call, one through an address above all, might take as an argument. That is exact and costs a few bytes.
@@ -201,6 +264,11 @@ found traps at the jump, and is never taken for another.
   index can take: every way bounds the index, by a comparison and its branch, an addition that carried, a mask or a
   number. Where the ways have different tables, the places of all of them are taken: a way computes one of those, and
   the others are never come to.
+- A switch upon a value that the compiler knew to be one of its cases has no bound in the code, or only what the bytes
+  of the value can hold. Its table then says how long it is: it ends where something else begins that the code has the
+  address of, or before the first entry that leads out of the function. An entry too many is a place more that is
+  never come to.
+- Where some of the ways to a switch have the address of its table and the others say nothing of it, it is that one.
 - An address that is one of a few the function makes goes to those places.
 - Any other address, one read from a table of labels kept in data or from memory, goes to whichever of the places that
   may be jumped to it is, by a map of them: those marked `bti j`, those the function's own instructions make the address
@@ -208,9 +276,9 @@ found traps at the jump, and is never taken for another.
   function it is a call that is the last thing done; with no such place, every such jump is. Where a function has
   several such jumps they go by one block that holds the map.
 
-Where a switch's places are not found (no bound, a table not found, a base that is one of several, an entry outside the
-function), or the address is worked out from a base with no table, a function with marked places goes by the map of
-those; a function without marks is listed (T-5) and traps there.
+Where a switch's places are not found (a table without an end, a table not found, a base that is one of several, an
+entry outside the function), or the address is worked out from a base with no table, a function with marked places goes
+by the map of those; a function without marks is listed (T-5) and traps there.
 
 Three things are taken as given. A call writes what the function called and those it goes to write, and a call through a
 register or of an import any register a call need not keep. A call comes back only where the function called can, which
@@ -245,14 +313,31 @@ the time with it over the time without:
 Counting the turns in a local and reading the word at every 65,536th was tried: as fast in Firefox, and up to 1.69 times
 the time in WebKit. The module of clangd is 3.9 % larger with the checks.
 
+A C library over openkal runs the handlers of signals where the program calls it, so a loop that calls nothing would
+never hear that its program is asked to end: an interruption typed while Python computes. A module made from a program of
+Linux therefore looks at a second word beside the first, both by one load, and calls its C library at the head of the
+loop (M-29). With a call there an engine keeps what the loop has in registers for it, which makes loops of a few
+instructions up to 2.4 times as slow; they look at the first word alone, as do all loops of the C library itself, whose
+state may be half made. What is left are loops with another loop or a call inside, and those that read one place of the
+memory at every turn, which is what waits to be told: `while (!stop) ++n;`. Of the loops in the table, sorting by
+insertion takes 18 % longer in WebKit than with the first word alone, and no other more than 8 % in any of the three.
+
 ## Leaving from the middle
 
 `setjmp` and `longjmp`, C++ exceptions, thread exit and a walk of the stack leave activations or come back into one.
 The image shows where: after a call of a function that saves the registers, and at the landing pads that its unwinding
 tables name. A function with such places catches the module's one exception ([spec/module.md](spec/module.md), M-13)
-and begins again at the place, keeping the registers a call keeps as variables. The frame pointer and the return address
+and begins again at the place, keeping the registers a call keeps as variables. The instruction that leaves is known by
+the stack pointer: it was read from memory with the target, as `longjmp` and LLVM's unwinder do, or moved by an amount
+that only a register tells, as GCC's does, and then it leaves where that amount is not 0. The frame pointer and the return address
 are handed on as words of the task only where the image has landing pads or a function that saves every register, as an
 unwinder's does, so that a walk of the frames of the stack finds them.
+
+musl's `sigsetjmp` hands its caller's activation on: it makes no frame, calls `setjmp`, and with it every later return
+goes on behind that call, when `sigsetjmp` itself has long returned; its last instructions take the return address
+back from the buffer and restore the mask of signals. Such a function is known by that form. `setjmp` is put into it,
+so that the register those instructions go by is in the buffer, and a way out that leads behind the call runs them
+where it leaves, with the stack pointer where it is to be, and leaves then for the address they give.
 
 The exceptions are those of the older form of WebAssembly (`try` and `catch`), which every engine with threads and SIMD
 takes, iOS 18 among them.

@@ -233,9 +233,13 @@ std::optional<bool> Lifter::crypto(std::uint32_t word) {
         set_v(rd, from_doubles(add(d[0], small(d[1])), add(d[1], small(n[0]))));
         return true;
     }
+    if ((word & 0xffe08000) == 0xce408000 || (word & 0xffe0f800) == 0xce60c000)
+        return fail("X: an instruction of SM3");
+    if ((word & 0xfffffc00) == 0xcec08400 || (word & 0xffe0fc00) == 0xce60c800)
+        return fail("X: an instruction of SM4");
     if ((word & 0xffc08000) == 0xce000000) {  // EOR3, BCAX
         if (field(word, 22, 21) > 1)
-            return fail("an instruction of SM3, which is not read");
+            return fail("X: an instruction of SM3");
         const auto other = bit(word, 21) ? bitwise(Op::vector_andnot, v(rm), v(ra))
                                          : bitwise(Op::vector_xor, v(rm), v(ra));
         set_v(rd, bitwise(Op::vector_xor, v(rn), other));

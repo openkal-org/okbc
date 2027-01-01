@@ -34,7 +34,7 @@ b3():
     call @tell(%9)
     jump b1(%4, %10, %12)
 b4():
-    %14 = const i64 1280
+    %14 = place i64 1280
     %15 = call.indirect 0 %14(%5)
     %16 = extend.u i64 %5, 32
     give %16, %15                                ; 0x440

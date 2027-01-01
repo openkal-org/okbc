@@ -64,14 +64,14 @@ E2E Output__IsThatOfItsNumber{"Output.IsThatOfItsNumber", tag{"translate"}, [] {
                                       const auto made = okbc::translate(
                                           {.image = std::as_bytes(std::span(bytes))});
                                       expect(fatal(made.has_value()));
-                                      expect(okbc::kTranslation == 2u);
+                                      expect(okbc::kTranslation == 3u);
                                       expect(okbc::key(made->output) ==
-                                             "1ef7ee6092c9cca5ac692ab13629b2b250acd9bdfd366baeb542a"
-                                             "48af92fc8d9-wasm32-2")
+                                             "0af68c601dd1ee0e07a0fa7e342dc5c9391ea1de4493e7eefbac0"
+                                             "2341c017025-wasm32-3")
                                           << okbc::key(made->output);
                                       expect(okbc::key(std::as_bytes(std::span(bytes))) ==
                                              "0ad1835b2abd14d0297d4ef0694460bc06ed964478a166a698c10"
-                                             "608b2b2abbb-wasm32-2");
+                                             "608b2b2abbb-wasm32-3");
                                   };
                               }};
 

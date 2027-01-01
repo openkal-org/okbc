@@ -29,8 +29,22 @@ struct Weak {
     std::vector<std::uint64_t> words;
 };
 
+// A name that another image defines, and the words of the memory that the address of it is added to
+// once it is found. `weak`: the image does without it.
+struct Bound {
+    std::string name;
+    bool weak{false};
+    std::string version;               // the node it was linked with, where it has one
+    std::optional<std::uint64_t> own;  // the image's own definition, which gives way to the
+                                       // program's
+    std::vector<std::uint64_t> words;
+};
+
 struct Options {
     std::uint64_t base{0x10000};  // where the image lies in the memory: a multiple of 65536, not 0
+    bool placed{false};           // counted from where the runner places it, as a library is that a
+                                  // program opens (docs/spec/module.md, "A library that is opened")
+    bool binds{false};    // the names of other images are bound by the runner, and not asked of it
     bool copies{true};    // whether the program can begin a copy of itself (`kal_space_start`)
     Pool* pool{nullptr};  // whose threads it works on; none: the caller's alone
     // Told, as the functions' conventions are found, of how many of how many they are.
@@ -51,6 +65,8 @@ struct Lifted {
     std::uint64_t end{0};    // the first address past the image and what lies with it
     std::uint64_t entry{0};  // 0: it has none
     std::vector<Weak> weak;
+    std::vector<std::uint64_t> moved;
+    std::vector<Bound> bound;
     std::uint32_t functions{0};  // of the image, the module's first
     std::uint32_t untold{0};     // of them, those taken to keep the convention without proof
     std::uint64_t code_bytes{0};
@@ -71,6 +87,10 @@ struct Memory {
     std::vector<ir::Data> data;
     std::uint64_t end{0};
     std::vector<Weak> weak;
+    // Of an image that is placed: the words that hold an address of its own, and what it takes of
+    // other images.
+    std::vector<std::uint64_t> moved;
+    std::vector<Bound> bound;
 };
 
 // An image whose functions are read one at a time, so that only those at hand are held. What it
@@ -82,7 +102,8 @@ public:
 
     // The module without its bodies: every function's name, address and signature, the imports, the
     // exports, and the addresses a call may go to. The image's functions come first, then a thunk
-    // of each import, then the exports', then what makes activations anew in a copy.
+    // of each import, then one of each name of another image, then the exports', then what makes
+    // activations anew in a copy.
     const ir::Module& declared() const;
     std::uint32_t functions() const;  // of the image
     std::uint32_t untold() const;     // of them, those taken to keep the convention without proof

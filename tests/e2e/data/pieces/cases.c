@@ -6,6 +6,16 @@ typedef unsigned long u64;
 void say(const char* text, u64 length);
 void kal_exit(int status) __attribute__((noreturn));
 long shapes(long a, long b);
+long handed(long a, long b);
+long unreached(long a);
+long outlined(long a);
+/* Is never called with what it goes on from: the compiler of its callers knew, and the one that
+ * reads them does not. */
+volatile int may_end;
+__attribute__((noinline, used)) void ends(const char* why) {
+    if (may_end)
+        say(why, 1);
+}
 
 u64 __stack_chk_guard = 0x1234567812345678;
 __attribute__((noreturn)) void __stack_chk_fail(void) {
@@ -87,4 +97,8 @@ void cases(void) {
     number("node", n.a * 3 + n.b * 5 + n.c * 7 + n.d * 11 + n.e * 13);
     for (long i = 0; i < 4; ++i)
         number("shapes", shapes(i * 7 + 3, i + 4));
+    for (long i = 0; i < 4; ++i)
+        number("handed", handed(i * 9 + 1, i * 4 + 2));
+    number("behind", unreached(5) * 1000 + unreached(-2));
+    number("a page at a time", outlined(7));
 }

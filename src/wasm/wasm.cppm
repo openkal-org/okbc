@@ -15,6 +15,23 @@ struct Weak {
     std::vector<std::uint64_t> words;
 };
 
+// A library that is part of the image: its name, its address and the SHA-256 of what it was.
+struct Library {
+    std::string name;
+    std::uint64_t at{0};
+    std::array<std::uint8_t, 32> digest{};
+};
+
+// A name that another image defines, and the words its address is added to.
+struct Bound {
+    std::string name;
+    bool weak{false};
+    std::string version;               // the node it was linked with, where it has one
+    std::optional<std::uint64_t> own;  // the image's own definition, which gives way to the
+                                       // program's
+    std::vector<std::uint64_t> words;
+};
+
 // Where the program can begin a copy of itself: the import of the runner's that begins one, by its
 // number, and the address the program has of the function of the module that stands for it.
 struct Copying {
@@ -29,13 +46,28 @@ struct Layout {
     std::uint64_t entry{0};
     std::array<std::uint8_t, 32> digest{};
     std::vector<Weak> weak;
-    std::vector<std::pair<std::string, std::uint64_t>>
-        libraries;                 // merged into the image: name, address
-    std::string version;           // of okbc
-    std::uint32_t translation{0};  // which one it is (okbc's `kTranslation`)
+    std::vector<Library> libraries;  // merged into the image
+    std::string version;             // of okbc
+    std::uint32_t translation{0};    // which one it is (okbc's `kTranslation`)
     Features features;
     bool names{false};  // a `name` section, so that a trap says where
     std::optional<Copying> copying;
+    bool hears{false};       // it has loops in which the program is told that it is asked (M-29)
+    std::uint32_t areas{0};  // the words of a task there are from `ir::word::areas` on
+    // Images that come as the program runs (docs/spec/module.md, "A library that is opened").
+    bool opens{false};    // a program they may come to, or that needs some to begin
+    bool library{false};  // one that comes: its addresses are counted from where it is placed
+    bool copies{false};   // it may come to a program that begins copies of itself
+    std::vector<std::uint64_t> moved;
+    std::vector<Bound> bound;
+    std::string soname;
+    std::vector<std::string> needed;
+    // The names others may bind to, and `name@version` for one that has a version.
+    struct Definition {
+        std::uint64_t address{0};
+        bool weak{false};
+    };
+    std::map<std::string, Definition> defined;
 };
 
 // A module written function by function, so that no more than one function of it need be held: what

@@ -37,6 +37,7 @@ bool has_effect(Op op) {
         case Op::leave_to:
         case Op::hold:
         case Op::unwind:
+        case Op::hear:
             return true;
         default:
             return false;
@@ -349,6 +350,14 @@ private:
             if (node.it.op == Op::sub)
                 by = 0 - by;
             Value from = ops[0];
+            if (const auto* inner = made_by(from); inner && inner->it.op == Op::place) {
+                node.it.op = Op::place;
+                node.it.immediate =
+                    static_cast<std::int64_t>(static_cast<std::uint64_t>(inner->it.immediate) + by);
+                node.operands.clear();
+                changed_ = true;
+                return true;
+            }
             if (const auto* inner = made_by(from);
                 inner && inner->it.op == Op::add && constant_of(inner->operands[1])) {
                 from = inner->operands[0];
@@ -558,7 +567,8 @@ private:
                 if (b != 0)
                     parameter[value] = true, block_of[value] = b;
             for (const auto& node : body_.parts[b].code)
-                if (node.it.op == Op::constant || node.it.op == Op::vector)
+                if (node.it.op == Op::constant || node.it.op == Op::vector ||
+                    node.it.op == Op::place)
                     constants[node.it.result] = {node.it, b};
                 else if (node.it.op == Op::held)
                     held.insert(node.it.result);
@@ -917,7 +927,7 @@ void number_values(Body& body) {
                 operand = resolve(operand);
             const bool can = ir::is_pure(node.it.op) && node.it.result_count == 1 &&
                              node.it.op != Op::constant && node.it.op != Op::vector &&
-                             node.operands.size() <= 3;
+                             node.it.op != Op::place && node.operands.size() <= 3;
             if (!can) {
                 code.push_back(std::move(node));
                 continue;
@@ -1031,6 +1041,8 @@ std::expected<void, ir::Problem> prepare(ir::Function& function, const ir::Modul
         simplify(function, program);
         bound_ways(function);
     }
+    if (settle_loops(function))
+        tidy(function);  // the stack pointer may have gone round for that alone
     return checked(function, program, "simplifying");
 }
 

@@ -7,9 +7,8 @@ import :features;
 
 namespace okbc::wasm {
 
-// The word of a program's memory that stops it (docs/spec/module.md, M-21), where nothing of a
-// program lies.
-inline constexpr std::uint8_t kStop = 124;
+inline constexpr std::uint8_t kStop = static_cast<std::uint8_t>(ir::low::stop),
+                              kAsked = static_cast<std::uint8_t>(ir::low::asked);
 
 class Code {
 public:
@@ -41,6 +40,19 @@ public:
     // At the head of a loop: whoever computes there goes no further once the program is stopped.
     void stops() {
         op({0x41, 0, 0x28, 2, kStop, 0x04, 0x40, 0x00, 0x0b});
+    }
+    // An address of the image as an i32, which lies where the global `placed' says, where there is
+    // one.
+    void address(std::uint64_t at, std::optional<std::uint32_t> placed) {
+        byte(0x41), s(static_cast<std::int32_t>(at));
+        if (placed)
+            byte(0x23), u(*placed), op({0xa7, 0x6a});
+    }
+    // The same as an i64.
+    void address_wide(std::uint64_t at, std::optional<std::uint32_t> placed) {
+        byte(0x42), s(static_cast<std::int64_t>(at));
+        if (placed)
+            byte(0x23), u(*placed), byte(0x7c);
     }
     void name(std::string_view text) {
         u(text.size());
@@ -79,6 +91,10 @@ struct Indices {
     std::uint32_t imports{0};     // functions imported
     std::uint32_t slot_of{0};     // the function that gives the table's element for an address
     std::uint32_t record{0};      // the first of those that write a record (`record_index`)
+    std::uint32_t hear{0};        // what is called where the program is asked for something
+    std::uint8_t table{0};        // of the functions a call through an address goes to
+    // The global that says where the image is placed; none for one that is where it says.
+    std::optional<std::uint32_t> placed;
 };
 
 // The functions a module that makes copies has for its records, after `Indices::record`: those that

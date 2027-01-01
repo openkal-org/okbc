@@ -1,15 +1,16 @@
-// What each function of an image keeps of the processor's convention, and where one that keeps
-// less is put in. A compiler's outliner moves runs of instructions into functions of their own,
-// which keep no convention: they set registers their caller goes on with, leave it the flags, read
-// the registers a call keeps. A call is translated as one only where what is called takes nothing
-// but its arguments, leaves the registers a call keeps as it found them, and leaves nothing that
-// the caller reads after it. Where not, and the function is one run of instructions to its end, it
-// is put in where it is called; otherwise the place is refused. Of a function with branches, what
-// is found on some way only is neither: it is counted, and the function is taken to keep the
-// convention.
+// What each function of an image keeps of the processor's convention, and what becomes of one that
+// keeps less. A compiler's outliner moves runs of instructions into functions of their own, which
+// keep no convention: they set registers their caller goes on with, leave it the flags, read the
+// registers a call keeps. Assembly written by hand does as it likes. A call is translated as one
+// only where what is called takes nothing but its arguments, leaves the registers a call keeps as
+// it found them, and leaves nothing that the caller reads after it. Where not, and the function is
+// one run of instructions to its end, it is put in where it is called; another is handed the
+// registers it touches, and gives them back, through the memory; where that cannot be either, the
+// place is refused. Of a function with branches, what is found on some way only is none of these:
+// it is counted, and the function is taken to keep the convention.
 //
-// A function is judged by what it does itself and by the runs put in it. What it calls otherwise
-// is taken to keep the convention at the call, so no judgement spreads along the calls.
+// A function is judged by what it does itself, by the runs put in it, and by what those it calls
+// are proved to take and to change, where it has not saved that.
 module okbc.aarch64;
 
 import std;
@@ -102,6 +103,14 @@ struct Step {
 
 Step step_of(std::uint32_t word) {
     Step out;
+    if (word == kSystemCall) {  // x0 … x5 and x8 go to the system, and x0 comes back
+        Registers asked;
+        asked.general = 0x13f;
+        out.sinks = out.reads = asked;
+        out.whole = only(0);
+        out.writes.push_back({0, Step::other, 0, 0, 0, asked});
+        return out;
+    }
     const auto made = lift_one(word, 0);
     if (!made)
         return out;  // the translation traps here
@@ -299,6 +308,9 @@ struct State {
     Registers unwritten;                        // of those that pass arguments, the ones that may
                                                 // still hold what they were entered with
     std::vector<Slot> slots;                    // of the frame, by offset
+    // The registers a call keeps that hold what lay in the frame that was there at the entry: a
+    // part of a function takes back what the part before it saved. In order.
+    std::vector<FromFrame> above;
 
     static State entry() {
         State out;
@@ -338,6 +350,10 @@ struct State {
             made = joined, changed_any = true;
         if (const auto joined = unwritten | other.unwritten; !(joined == unwritten))
             unwritten = joined, changed_any = true;
+        if (above != other.above && std::erase_if(above, [&](const auto& each) {
+                return !std::ranges::contains(other.above, each);
+            }))
+            changed_any = true;
         if (slots == other.slots)
             return changed_any;
         // Those in both, joined: both are by offset.
@@ -376,6 +392,12 @@ struct Found {
     Registers first;  // of `sinks`, those of its first block, which every way goes through
     std::optional<Straight::Last> last;  // of a single run, how its last instruction goes
     bool returns{false};
+    std::optional<std::int64_t> moves{0};  // as of `Effects`, where a way out told it (`moved`)
+    bool moved{false};
+    bool is_run{false};  // of a single run
+    std::vector<FromFrame> restores;
+    std::vector<std::pair<std::int64_t, std::int64_t>> overwritten;  // of that frame, by the frame
+                                                                     // pointer: from, to
 };
 
 struct Node {
@@ -434,14 +456,29 @@ public:
         find_clobbered();
         graphs_.resize(count);
         pool_.spread(count, [&](unsigned, std::uint32_t f) { graphs_[f] = graph_of(f); });
-        pool_.spread(count, [&](unsigned, std::uint32_t f) { out_.straight[f] = straight_of(f); });
+        pool_.spread(count, [&](unsigned, std::uint32_t f) {
+            if (!context_.saving.contains(f))
+                out_.straight[f] = straight_of(f);
+        });
         summarise();
+        find_handed();
         std::vector<Decided> decided(count);
         pool_.spread(count, [&](unsigned, std::uint32_t f) { decided[f] = decide(f); });
         for (auto& each : decided) {
             out_.put_in.insert(each.put_in.begin(), each.put_in.end());
             for (auto& [at, why] : each.refused)
                 out_.refused.try_emplace(at, std::move(why));
+        }
+        // `setjmp` is a part of one that hands its own return address on to it: the instructions
+        // behind the call go by registers that it keeps, which no call hands on.
+        for (const auto& rest : context_.behind) {
+            const auto at = rest.begin - 4;
+            const auto saves = target_of(context_, flow_of(context_.word_at(at), at).target).callee;
+            if ((out_.straight[saves] = straight_of(saves)))
+                out_.put_in.insert(at);
+            else
+                out_.refused.try_emplace(at, "T-7: what saves its registers has branches, and the "
+                                             "function goes on by them after it");
         }
         return std::move(out_);
     }
@@ -593,7 +630,7 @@ private:
     // Whether function `f` is one run of instructions from its beginning to its end.
     std::optional<Straight> straight_of(std::uint32_t f) const {
         const auto begin = functions_[f].address, end = limits_[f];
-        if (context_.saving.contains(f) || !functions_[f].pads.empty())
+        if (!functions_[f].pads.empty())
             return std::nullopt;
         const auto& graph = graphs_[f];
         for (auto at = begin; at < end && at < begin + 4 * kMostPutIn; at += 4) {
@@ -647,6 +684,16 @@ private:
             return sum(base.number, access.offset);
         };
         // What the writes make, from what the registers held before the instruction.
+        std::vector<FromFrame> above;
+        // What the frame pointer of the entry reaches is the frame of who came here.
+        const auto by_frame = [&](const Step::Access& access) -> std::optional<std::int64_t> {
+            if (access.base >= 32)
+                return std::nullopt;
+            const auto& base = state.value[access.base];
+            if (base.kind != Held::entry || base.of != 29)
+                return std::nullopt;
+            return sum(base.number, access.offset);
+        };
         std::array<std::pair<Held, Registers>, 8> few;
         std::vector<std::pair<Held, Registers>> many;
         auto* made = few.data();
@@ -688,13 +735,19 @@ private:
                         const auto& access = step.accesses[static_cast<std::size_t>(write.number)];
                         holds = {};
                         const auto offset = frame(access);
+                        const bool kept = access.bytes == 8 && (only(write.to) & kPreserved).any();
                         if (!offset) {
                             held = {Held::loaded, 0, 0};
+                            if (const auto at = by_frame(access); at && kept)
+                                above.push_back({write.to, 29, *at});
                             break;
                         }
                         const auto slot = std::ranges::find(state.slots, *offset, &Slot::offset);
-                        if (slot == state.slots.end())
+                        if (slot == state.slots.end()) {
+                            if (*offset >= 0 && kept)
+                                above.push_back({write.to, kStack, *offset});
                             break;
+                        }
                         holds = slot->holds;
                         if (slot->of >= 0 && (access.bytes == 8 || slot->of >= int{kVectorAt}))
                             held = {Held::entry, static_cast<std::uint8_t>(slot->of), slot->past};
@@ -709,6 +762,8 @@ private:
             if (!access.stores)
                 continue;
             const auto offset = frame(access);
+            if (const auto at = by_frame(access))
+                found.overwritten.push_back({*at, sum(*at, access.bytes)});
             const auto stored = access.stored;
             Slot slot;
             if (offset) {
@@ -748,6 +803,8 @@ private:
             const auto& [held, holds] = made[i];
             state.holds[to] = holds;
             state.made |= only(to);
+            if (!state.above.empty())
+                std::erase_if(state.above, [&](const FromFrame& each) { return each.to == to; });
             if (to < 32) {
                 state.value[to] = held;
             } else if (to >= kVectorAt && held.kind == Held::entry && held.of == to) {
@@ -757,6 +814,13 @@ private:
                 state.changed |= only(to);
             }
         }
+        for (const auto& each : above)
+            put_above(state, each);
+    }
+
+    static void put_above(State& state, const FromFrame& made) {
+        std::erase_if(state.above, [&](const FromFrame& each) { return each.to == made.to; });
+        state.above.insert(std::ranges::lower_bound(state.above, made), made);
     }
 
     // ── calls, ways out ──
@@ -774,6 +838,9 @@ private:
                 state.changed |= only(r);
             state.holds[r] = {};
         });
+        if (!state.above.empty())
+            std::erase_if(state.above,
+                          [&](const FromFrame& each) { return (only(each.to) & of).any(); });
         state.made = state.made.without(of);
         const auto& sp = state.value[kStack];
         if (sp.kind == Held::entry && sp.of == kStack)  // what lies below is the callee's
@@ -797,14 +864,50 @@ private:
         const auto g = target.callee;
         if (out_.straight[g] && depth < kDeepest)
             return run_straight(state, found, g, depth + 1);
-        // A function that is called is taken to keep the convention there, whatever it was found
-        // to do: where it does not, the call is refused, and what it does is not the caller's.
+        // What one that keeps no convention makes something of, and what it changes, its caller
+        // does as well.
+        const auto& own = out_.effects[g];
         sink_arguments(state, found);
+        each_of(own.takes, [&](unsigned r) { found.sinks |= state.holds[r]; });
         if (state.unwritten.any())
             found.passed.push_back({g, state.unwritten});
-        state.unwritten = state.unwritten.without(out_.effects[g].changes & kClobbered);
-        clobber(state, kClobbered);
-        return out_.effects[g].returns;
+        state.unwritten = state.unwritten.without(own.changes & kClobbered);
+        const auto stack = state.value[kStack];
+        const bool framed = stack.kind == Held::entry && stack.of == kStack;
+        // What a part of this function held apart takes back from its frame, or from that of who
+        // came here.
+        std::vector<std::uint8_t> back;
+        std::vector<FromFrame> above;
+        Registers restored;
+        for (const auto& each : own.restores) {
+            restored |= only(each.to);
+            const auto& base = state.value[each.base];
+            if (base.kind != Held::entry || (base.of != kStack && base.of != 29))
+                continue;
+            const auto at = sum(base.number, each.offset);
+            const auto slot = std::ranges::find(state.slots, at, &Slot::offset);
+            if (base.of == 29)
+                above.push_back({each.to, 29, at});
+            else if (slot != state.slots.end() && slot->of == each.to && !slot->past)
+                back.push_back(each.to);
+            else if (slot == state.slots.end() && at >= 0)
+                above.push_back({each.to, kStack, at});
+        }
+        clobber(state, kClobbered | ((own.changes | restored) & kPreserved).without(only(kStack)));
+        for (const auto r : back) {
+            state.holds[r] = only(r);
+            if (r < 32)
+                state.value[r] = {Held::entry, r, 0};
+            else
+                state.changed = state.changed.without(only(r));
+        }
+        for (const auto& each : above)
+            put_above(state, each);
+        if (!own.moves)
+            state.value[kStack] = {};
+        else if (framed)
+            state.value[kStack].number = sum(stack.number, *own.moves);
+        return own.returns;
     }
 
     // Function `g` run in place, as it would be put in; false where it does not come back.
@@ -854,6 +957,20 @@ private:
         return call(state, found, {next, false}, depth);
     }
 
+    // The instruction that is done before the one at `at`: a run that is called there ends with it,
+    // before it goes back.
+    std::uint32_t compared_before(std::uint64_t at) const {
+        const auto word = context_.word_at(at - 4);
+        const auto flow = flow_of(word, at - 4);
+        if (flow.kind != Flow::call)
+            return word;
+        const auto target = target_of(context_, flow.target);
+        if (target.imported || target.callee >= functions_.size() || !out_.straight[target.callee])
+            return word;
+        const auto& run = *out_.straight[target.callee];
+        return run.end - run.begin >= 8 ? context_.word_at(run.end - 8) : word;
+    }
+
     // A loop that probes the stack goes on until the stack pointer meets a register: after
     // `cmp sp, xN`, the way of `b.eq`, or past `b.ne`, has the one where the other is.
     static void met(std::uint32_t compare, std::uint32_t branch, State& taken, State& past) {
@@ -865,26 +982,53 @@ private:
     }
 
     void gives(const State& state, Found& found) const {
-        found.returns = true;
         each_of(kResults.without(only(30) | only(18)),
                 [&](unsigned r) { found.sinks |= state.holds[r].without(only(r)); });
         Registers here = state.changed;
         for (unsigned r = 0; r < 32; ++r)
             if (!(state.value[r] == Held{Held::entry, static_cast<std::uint8_t>(r), 0}))
                 here |= only(r);
-        found.changes |= here;
+        // What is taken back from the frame of who came here is no change, where it is on every way
+        // out.
+        auto restores = state.above;
+        if (found.returns)
+            std::erase_if(restores, [&](const auto& each) {
+                return !std::ranges::contains(found.restores, each);
+            });
+        Registers taken_back;
+        for (const auto& each : restores)
+            taken_back |= only(each.to);
+        for (const auto& each : found.restores)
+            found.changes |= only(each.to).without(taken_back);
+        found.restores = std::move(restores);
+        found.changes |= here.without(taken_back);
+        const auto& stack = state.value[kStack];
+        const auto moves = stack.kind == Held::entry && stack.of == kStack
+                               ? std::optional{stack.number}
+                               : std::nullopt;
+        // A way out with the frame still there, or with a stack pointer that is not known, may be
+        // one that is never taken: a compiler writes nothing behind a call that does not come
+        // back, and what lies there is some other way's. Of a single run it is the way.
+        if (found.is_run || moves.value_or(-1) >= 0) {
+            if (!found.moved)
+                found.moves = moves;
+            else if (found.moves != moves)
+                found.moves.reset();
+            found.moved = true;
+        }
+        found.returns = true;
         // A register saved and taken back was written, and holds nothing made here.
         found.gives |= state.made & here;
     }
 
-    // A branch to another function. It returns for this one only with the frame taken down: with
+    // A branch to another function. It returns for this one only with its frame taken down: with
     // the frame still there it goes to what is not reached (the end a switch's bound leads to), or
     // to a part of this function held apart.
     void tail(State state, Found& found, std::uint64_t address, int depth) const {
         if (!call(state, found, target_of(context_, address), depth))
             return;
         const auto& stack = state.value[kStack];
-        if (stack.kind != Held::entry || stack.of != kStack || stack.number == 0)
+        if (stack.kind != Held::entry || stack.of != kStack || stack.number >= 0)
             gives(state, found);
     }
 
@@ -892,6 +1036,7 @@ private:
     // goes is noted.
     Found walk(std::uint32_t f, Buffers& buffers) const {
         Found found;
+        found.is_run = out_.straight[f].has_value();
         const auto goes = [&](Straight::Last last) { found.last = last; };
         const auto& graph = graphs_[f];
         const auto begin = functions_[f].address, end = limits_[f];
@@ -977,7 +1122,7 @@ private:
                             found.wants |= only(tested) & state.unwritten;
                             auto taken = state;
                             if (at > node.begin)
-                                met(context_.word_at(at - 4), word, taken, state);
+                                met(compared_before(at), word, taken, state);
                             if (!to(flow.target, taken))
                                 tail(taken, found, flow.target, 0);
                             break;
@@ -1046,6 +1191,15 @@ private:
             if (entering)
                 found.first = found.sinks, entering = false;
         }
+        std::erase_if(found.restores, [&](const FromFrame& each) {
+            const bool is_gone =
+                each.base == 29 && std::ranges::any_of(found.overwritten, [&](const auto& range) {
+                    return each.offset < range.second && range.first < sum(each.offset, 8);
+                });
+            if (is_gone)
+                found.changes |= only(each.to);
+            return is_gone;
+        });
         return found;
     }
 
@@ -1075,16 +1229,32 @@ private:
                 out_.untold[f] = takes.without(proved).any() || (changes & own).any();
                 takes = proved, changes = changes.without(own);
             }
-            next = {takes, changes, found.gives, found.wants, found.returns};
+            next = {takes, changes, found.gives, found.wants, found.returns, found.moves, {}};
+            next.restores = std::move(found.restores);
             passed = std::move(found.passed);
+        }
+        if (effects.returns) {
+            if (next.moves != effects.moves)
+                next.moves.reset();
+            for (const auto& each : effects.restores)
+                if (!std::ranges::contains(next.restores, each))
+                    next.changes |= only(each.to);
+            std::erase_if(next.restores, [&](const auto& each) {
+                const bool is_new = !std::ranges::contains(effects.restores, each);
+                if (is_new)
+                    next.changes |= only(each.to);
+                return is_new;
+            });
         }
         next.takes |= effects.takes;
         next.changes |= effects.changes, next.returns |= effects.returns;
         next.gives |= effects.gives, next.wants |= effects.wants;
         if (next == effects)
             return false;
-        const bool seen_by_callers = !(next.changes == effects.changes) ||
-                                     next.returns != effects.returns || out_.straight[f];
+        const bool seen_by_callers =
+            !(next.changes == effects.changes) || !(next.takes == effects.takes) ||
+            next.moves != effects.moves || next.restores != effects.restores ||
+            next.returns != effects.returns || out_.straight[f];
         effects = next;
         return seen_by_callers;
     }
@@ -1232,7 +1402,7 @@ private:
                 passes(search, at, depth + 1);
             return;
         }
-        search.reads(out_.effects[g].wants | only(kStack));
+        search.reads(out_.effects[g].wants | out_.effects[g].takes | only(kStack));
         if (!out_.effects[g].returns)
             search.left = {};
         // What it is known to change holds nothing of before the call.
@@ -1355,6 +1525,127 @@ private:
         return false;
     }
 
+    // ── what is handed ──
+
+    // The registers that the instructions between two addresses touch, those of the runs they may
+    // have put in among them; and the functions they call or go to otherwise.
+    struct Goes {
+        std::uint32_t to{0};
+        bool on{false};  // and does not come back: it returns to who called the function
+    };
+    void touched(std::uint64_t begin, std::uint64_t end, int depth, Registers& out,
+                 std::vector<Goes>& others) const {
+        for (auto at = begin; at < end; at += 4) {
+            const auto word = context_.word_at(at);
+            const auto flow = flow_of(word, at);
+            Step spare;
+            const auto& it = step(word, spare);
+            out |= it.reads | it.whole;
+            if (flow.kind == Flow::conditional)
+                out |= only((word & 0xff000000) == 0x54000000 ? kFlagsAt : field(word, 4, 0));
+            if (flow.kind == Flow::call_register || flow.kind == Flow::jump_register)
+                out |= only(flow.reg);
+            if (flow.kind != Flow::call && flow.kind != Flow::jump &&
+                flow.kind != Flow::conditional)
+                continue;
+            const auto target = target_of(context_, flow.target);
+            if (!target.imported && target.callee < functions_.size())
+                goes({target.callee, flow.kind != Flow::call}, depth, out, others);
+        }
+        if (const auto next = function_at(end); next != ir::kNone)
+            goes({next, true}, depth, out, others);
+    }
+    void goes(Goes to, int depth, Registers& out, std::vector<Goes>& others) const {
+        others.push_back(to);
+        if (const auto& straight = out_.straight[to.to]; straight && depth < kDeepest)
+            touched(straight->begin, straight->end, depth + 1, out, others);
+    }
+
+    // The function that function `f` goes on into past its own end.
+    std::uint32_t run_on_into(std::uint32_t f) const {
+        for (const auto& node : graphs_[f].nodes) {
+            const auto last = node.end - 4;
+            const auto flow = flow_of(context_.word_at(last), last);
+            if (node.end == limits_[f] && node.after.empty() &&
+                (flow.kind == Flow::next || flow.kind == Flow::conditional))
+                return function_at(node.end);
+        }
+        return ir::kNone;
+    }
+
+    // Whether function `f` goes on to one beneath which a copy of the program may begin and that is
+    // not handed what `f` was.
+    template <class Handed>
+    bool goes_on_to_other(std::uint32_t f, const Handed& is_handed) const {
+        const auto begin = functions_[f].address, end = limits_[f];
+        const auto other = [&](const Target& target) {
+            return !target.imported && target.callee < functions_.size() &&
+                   context_.leads[target.callee] && !is_handed(target.callee);
+        };
+        for (const auto& node : graphs_[f].nodes) {
+            const auto last = node.end - 4;
+            const auto flow = flow_of(context_.word_at(last), last);
+            if (flow.kind == Flow::jump_register && node.after.empty())
+                return true;
+            if ((flow.kind == Flow::jump || flow.kind == Flow::conditional) &&
+                !(flow.target >= begin && flow.target < end) &&
+                other(target_of(context_, flow.target)))
+                return true;
+        }
+        const auto next = run_on_into(f);
+        return next != ir::kNone && other({next, false});
+    }
+
+    // A function that keeps no convention is handed every register it touches, and gives them
+    // back, where it is no run to be put in or another goes on into it. What it goes on to gives
+    // them back in its place, and so is handed them all.
+    void find_handed() {
+        const auto count = static_cast<std::uint32_t>(functions_.size());
+        std::vector<std::uint32_t> those;
+        std::vector<bool> gone_into(count, false);
+        for (std::uint32_t f = 0; f < count; ++f)
+            if (const auto g = run_on_into(f); g != ir::kNone)
+                gone_into[g] = true;
+        for (std::uint32_t f = 0; f < count; ++f)
+            if ((!out_.straight[f] || gone_into[f]) && out_.unconventional(f) &&
+                out_.effects[f].moves && !context_.saving.contains(f) && functions_[f].pads.empty())
+                those.push_back(f);
+        // An activation that went on to another function is not made anew in a copy of the program:
+        // who it went on to returns for it, and so has to give back what it was handed.
+        if (context_.copies) {
+            const auto is_handed = [&](std::uint32_t g) { return std::ranges::contains(those, g); };
+            while (std::erase_if(those, [&](std::uint32_t f) {
+                return context_.leads[f] && goes_on_to_other(f, is_handed);
+            })) {}
+        }
+        std::vector<std::vector<Goes>> others(those.size());
+        for (std::size_t i = 0; i < those.size(); ++i) {
+            Registers out;
+            touched(functions_[those[i]].address, limits_[those[i]], 0, out, others[i]);
+            out_.handed.emplace(those[i], Handed{out.without(only(kStack)),
+                                                 out_.effects[those[i]].moves.value_or(0)});
+        }
+        for (bool again = true; again;) {
+            again = false;
+            for (std::size_t i = 0; i < those.size(); ++i) {
+                auto& own = out_.handed.at(those[i]).those;
+                auto all = own;
+                for (const auto& each : others[i])
+                    if (const auto found = out_.handed.find(each.to); found != out_.handed.end())
+                        all |= found->second.those;
+                if (!(all == own))
+                    own = all, again = true;
+                for (const auto& each : others[i]) {
+                    const auto found = out_.handed.find(each.to);
+                    if (!each.on || found == out_.handed.end())
+                        continue;
+                    if (auto& its = found->second.those; !((its | own) == its))
+                        its |= own, again = true;
+                }
+            }
+        }
+    }
+
     // ── where one is put in ──
 
     bool reaches(std::uint32_t from, std::uint32_t to, int depth) const {
@@ -1377,7 +1668,7 @@ private:
     void settle(std::uint32_t f, std::uint64_t at, std::uint32_t g, Decided& out) const {
         if (out_.straight[g] && g != f && !reaches(g, f, 0))
             out.put_in.push_back(at);
-        else
+        else if (!out_.handed.contains(g))
             out.refused.emplace_back(at, std::format("T-7: {} does not keep the processor's "
                                                      "convention, and cannot be "
                                                      "put in here",
@@ -1419,18 +1710,10 @@ private:
                 if (read_after(f, at, left))
                     settle(f, at, g, out);
             }
-        // A function run on into, past the end of this one.
-        for (const auto& node : graph.nodes) {
-            const auto last = node.end - 4;
-            const auto flow = flow_of(context_.word_at(last), last);
-            if (node.end != end || !node.after.empty() ||
-                (flow.kind != Flow::next && flow.kind != Flow::conditional))
-                continue;
-            if (const auto g = function_at(node.end);
-                g != ir::kNone && !context_.saving.contains(g) && out_.unconventional(g))
-                out.refused.emplace_back(last, "T-7: it runs on into a function that does not "
-                                               "keep the processor's convention");
-        }
+        if (const auto g = run_on_into(f); g != ir::kNone && !context_.saving.contains(g) &&
+                                           out_.unconventional(g) && !out_.handed.contains(g))
+            out.refused.emplace_back(end - 4, "T-7: it runs on into a function that does not "
+                                              "keep the processor's convention");
         return out;
     }
 
@@ -1455,7 +1738,8 @@ std::uint64_t general_used(std::uint32_t word) {
 
 bool Convention::unconventional(std::uint32_t function) const {
     const auto& each = effects[function];
-    return each.takes.any() || (each.changes & kPreserved).any();
+    return each.takes.any() || (each.changes & kPreserved).any() || each.moves.value_or(0) != 0 ||
+           !each.restores.empty();
 }
 
 bool Convention::sets_scratch(std::uint32_t function) const {

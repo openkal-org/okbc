@@ -1,5 +1,6 @@
 // What the test's C library has of threads, over openkal's: a second thread, and keys, by which a
-// thread's variables are kept. The two threads of the test never run at one time.
+// thread's variables are kept. The two threads of the test never run at one time. With it what a
+// program asks of a system by itself: its calls and the time.
 typedef unsigned long kal_uintptr;
 struct kal_task {
     kal_uintptr h;
@@ -9,7 +10,8 @@ int kal_task_join(struct kal_task task);
 kal_uintptr kal_task_current(void);
 
 static kal_uintptr first;
-static void* values[2][4];
+static void* values[2][8];
+static void (*ends[8])(void*);
 static unsigned keys;
 static void** held(unsigned key) {
     const kal_uintptr here = kal_task_current();
@@ -23,7 +25,7 @@ int pthread_once(int* once, void (*function)(void)) {
     return 0;
 }
 int pthread_key_create(unsigned* key, void (*destructor)(void*)) {
-    *key = ++keys;  // not 0, which the word holds before
+    *key = keys, ends[keys++] = destructor;
     return 0;
 }
 void* pthread_getspecific(unsigned key) {
@@ -33,21 +35,74 @@ int pthread_setspecific(unsigned key, const void* value) {
     *held(key) = (void*)value;
     return 0;
 }
-static _Alignas(16) char room[4096];
-static unsigned long used;
-void* calloc(unsigned long count, unsigned long size) {
-    void* out = room + used;
-    used += (count * size + 15) & ~15ul;
-    return used <= sizeof room ? out : 0;
+// As musl ends a thread: what it has under the keys is handed to their destructors, once more
+// where one of them keeps something again, four times at most.
+static void end_thread(void) {
+    for (int round = 0; round < 4; ++round) {
+        int any = 0;
+        for (unsigned key = 0; key < keys; ++key) {
+            void* const value = *held(key);
+            *held(key) = 0;
+            if (value && ends[key])
+                any = 1, ends[key](value);
+        }
+        if (!any)
+            return;
+    }
 }
-void* memcpy(void* to, const void* from, unsigned long count) {
-    for (unsigned long i = 0; i < count; ++i)
-        ((char*)to)[i] = ((const char*)from)[i];
-    return to;
+struct apart {
+    void (*function)(void*);
+    void* argument;
+};
+static void begin_thread(void* of) {
+    const struct apart* const asked = of;
+    asked->function(asked->argument);
+    end_thread();
 }
-void free(void* of) {}
 int run_apart(void (*function)(void*), void* argument) {
+    struct apart asked = {function, argument};
     struct kal_task task;
-    const int failed = kal_task_start(function, argument, &task);
+    const int failed = kal_task_start(begin_thread, &asked, &task);
     return failed ? failed : kal_task_join(task);
+}
+
+// What the program is to run where it is asked for something: a C library does at a system call, and
+// this is the one that a translation makes for it.
+static void (*asked_for)(void);
+void on_asked(void (*function)(void)) {
+    asked_for = function;
+}
+int getppid(void) {
+    if (asked_for)
+        asked_for();
+    return 1;
+}
+
+// `write` is the one system call there is.
+long write(int fd, const void* bytes, unsigned long count);
+int* __errno_location(void);
+long syscall(long number, ...) {
+    __builtin_va_list rest;
+    __builtin_va_start(rest, number);
+    const long fd = __builtin_va_arg(rest, long);
+    const void* const bytes = __builtin_va_arg(rest, const void*);
+    const unsigned long count = __builtin_va_arg(rest, unsigned long);
+    __builtin_va_end(rest);
+    if (number == 64)
+        return write((int)fd, bytes, count);
+    *__errno_location() = 38;  // ENOSYS
+    return -1;
+}
+
+long kal_time_monotonic(void);
+long now(void) {
+    return kal_time_monotonic();
+}
+
+// `pthread_atfork` is each image's own; the library has what it is made of.
+static const void* registered;
+int __register_atfork(void (*before)(void), void (*here)(void), void (*there)(void),
+                      const void* image) {
+    registered = image;
+    return image ? 0 : 22;
 }

@@ -1,5 +1,4 @@
-// The instructions the front end writes, and the pieces of them that keep a library's
-// thread-local variables.
+// The instructions the front end writes.
 module okbc.front:code;
 
 import std;
@@ -49,25 +48,5 @@ struct Code {
             word(0xd4200000);  // brk
     }
 };
-
-// What a library's thread-local variables are kept by: the block a thread makes at its first use,
-// the data it begins with, and where the program keeps the addresses of the C library's functions
-// and two words of the front end's own, a `pthread_once_t` and a `pthread_key_t`.
-struct Block {
-    std::uint64_t data{0}, filled{0}, size{0};  // the data and its bytes; the bytes of a block
-    std::uint64_t once{0};                      // the word of the two
-    std::uint64_t pthread_once{0}, pthread_key_create{0}, pthread_getspecific{0},
-        pthread_setspecific{0}, calloc{0}, memcpy{0}, free{0};  // words that hold them
-};
-constexpr std::uint32_t kKeyWords = 8, kFindWords = 112;
-
-// Makes the key, with `free` for what a thread that ends leaves of it: run once, by
-// `pthread_once`.
-void make_key(Code& code, const Block& block);
-// What a descriptor of `R_AARCH64_TLSDESC` is made to call, at `key` the piece above: it takes the
-// descriptor's address in x0, whose second word is the variable's offset in the block, and gives
-// the offset of the calling thread's variable from its thread pointer. Every other register is left
-// as it was, but the flags and x30.
-void find_thread_local(Code& code, const Block& block, std::uint64_t key);
 
 }  // namespace okbc::front

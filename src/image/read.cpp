@@ -58,7 +58,8 @@ struct Header {
     std::uint64_t address{0}, offset{0}, file_size{0}, size{0};
     std::uint32_t type{0}, flags{0};
 };
-constexpr std::uint32_t kLoad = 1, kDynamic = 2, kThreadLocal = 7, kFrameSearch = 0x6474e550;
+constexpr std::uint32_t kLoad = 1, kDynamic = 2, kNote = 4, kThreadLocal = 7,
+                        kFrameSearch = 0x6474e550;
 constexpr std::uint32_t kExecutable = 1;
 
 std::unexpected<Refusal> refuse(std::string rule, std::uint64_t address, std::string what) {
@@ -310,19 +311,120 @@ std::optional<std::vector<Frames::Entry>> search_table(const Bytes& memory, std:
 
 struct Gathered {
     Image image;
-    std::unordered_map<std::string, std::uint64_t> defined;  // the dynamic names the image defines
-    std::unordered_map<std::string, std::uint32_t> numbers;
-    std::unordered_map<std::uint64_t, std::string> names;  // of addresses, by symbols
+    std::unordered_map<std::string, std::uint32_t> numbers;       // of the imports
+    std::unordered_map<std::uint32_t, std::uint32_t> import_at;   // by the symbol's number
+    std::unordered_map<std::uint32_t, Definition> definition_at;  // likewise
+    std::unordered_map<std::string, std::uint32_t> weak;          // numbers of the weak names
+    std::unordered_map<std::uint64_t, std::string> names;         // of addresses, by symbols
     std::string wrong;  // the first thing that did not hold while walking
 };
 
-std::uint32_t import_of(Gathered& gathered, std::string_view name, bool weak, bool object) {
+std::uint32_t import_of(Gathered& gathered, std::string_view name, std::string_view version,
+                        bool weak, bool object) {
     const auto [at, made] =
-        gathered.numbers.try_emplace(std::string{name},
+        gathered.numbers.try_emplace(std::format("{}@{}", name, version),
                                      static_cast<std::uint32_t>(gathered.image.imports.size()));
     if (made)
-        gathered.image.imports.push_back({std::string{name}, weak, object});
+        gathered.image.imports.push_back({.name = std::string{name},
+                                          .weak = weak,
+                                          .object = object,
+                                          .version = std::string{version},
+                                          .own = {}});
     return at->second;
+}
+
+// The note of okbc's front end, where a segment of notes has it: the functions that stand for the
+// system. Where the thread pointer was read, or a system call made, there is a branch to what only
+// a processor goes through; it is read here as the instruction that it stands for. What is wrong
+// with it, or nothing.
+std::string take_note(Image& image, std::span<const std::byte> bytes, std::uint64_t at,
+                      std::uint64_t size) {
+    constexpr std::uint64_t kHead = 12, kOwner = 8, kNumbers = 10, kPlaceWords = 5;
+    constexpr std::uint32_t kPointerRead = 0xd53bd040, kTaken = 0xaa0003e0;   // mrs; mov xN, x0
+    constexpr std::uint32_t kSystemCall = 0xd4000001, kNothing = 0xd503201f;  // svc #0; nop
+    const Bytes file{bytes}, memory{image.memory};
+    const auto end = at + size;
+    for (; file.holds(at, kHead) && at + kHead <= end;) {
+        const std::uint64_t owner = file.u32(at), length = file.u32(at + 4);
+        const auto type = file.u32(at + 8);
+        const auto told = at + kHead + (owner + 3) / 4 * 4;
+        at = told + (length + 3) / 4 * 4;
+        if (owner != 5 || type != 1 || !file.holds(told - kOwner, kOwner + length) ||
+            file.u64(told - kOwner) != 0x6362'6b6f)  // "okbc"
+            continue;
+        if (length < kNumbers * 8 || !image.systems.empty())
+            return "the note of okbc's front end cannot be read";
+        const auto number = [&](std::uint64_t i) { return file.u64(told + 8 * i); };
+        System system{.image = {0, image.memory.size()},
+                      .find = number(0),
+                      .leave = number(1),
+                      .own = number(2),
+                      .named = number(3),
+                      .call = number(4),
+                      .pointed = number(8) != 0,
+                      .told = number(9)};
+        if (system.told % 8 || !memory.holds(system.told, 8))
+            return "the note of okbc's front end names a word where none is";
+        for (const auto each : {system.find, system.leave, system.own, system.named, system.call})
+            if (each && (!image.in_code(each) || each % 4))
+                return "the note of okbc's front end names a function where no code is";
+        if (!system.find && (system.leave || system.own || system.pointed))
+            return "the note of okbc's front end has no function that finds a thread's variables";
+        const auto apart = number(5), places = number(6), last = number(7);
+        if (last) {
+            const auto range = std::ranges::find_if(image.code, [&](const Range& each) {
+                return each.holds(apart);
+            });
+            if (range == image.code.end() || apart % 4 || places % 4 || places < apart ||
+                last < places || last != range->end || (last - places) % (4 * kPlaceWords))
+                return "the note of okbc's front end names code where there is none";
+            for (auto from = places; from < last; from += 4 * kPlaceWords) {
+                const auto taken = memory.u32(from + 8), back = memory.u32(from + 16);
+                const auto behind = from + 16 +
+                                    static_cast<std::uint64_t>(static_cast<std::int64_t>(
+                                        static_cast<std::int32_t>(back << 6) >> 4));
+                const auto place = behind - 4;
+                const auto there = 0x14000000 | ((from - place) >> 2 & 0x3ffffff);
+                const bool reads = (taken & ~0x1fu) == kTaken && system.find,
+                           calls = taken == kNothing && system.call;
+                if ((!reads && !calls) || back >> 26 != 5 || !image.in_code(place) ||
+                    !memory.holds(place, 4) || memory.u32(place) != there)
+                    return "the note of okbc's front end names an instruction that is not there";
+                const auto stood = calls ? kSystemCall : kPointerRead | (taken & 0x1f);
+                std::memcpy(image.memory.data() + place, &stood, 4);
+            }
+            range->end = apart;
+        }
+        image.systems.push_back(system);
+    }
+    return {};
+}
+
+// A linker that goes round an erratum of a processor moves an instruction out of line: a branch
+// stands in its place, to the instruction and a branch back. It is read here where it was.
+void take_back_moved(Image& image) {
+    const Bytes memory{image.memory};
+    const auto goes = [&](std::uint64_t at) -> std::optional<std::uint64_t> {
+        const auto word = memory.holds(at, 4) ? memory.u32(at) : 0;
+        if (word >> 26 != 5)  // B
+            return std::nullopt;
+        return at + static_cast<std::uint64_t>(
+                        static_cast<std::int64_t>(static_cast<std::int32_t>(word << 6) >> 4));
+    };
+    for (const auto& range : image.code)
+        for (auto at = (range.begin + 3) / 4 * 4; at + 4 <= range.end; at += 4) {
+            const auto there = goes(at);
+            if (!there || !image.in_code(*there) || goes(*there + 4) != at + 4)
+                continue;
+            // One that means the same wherever it stands: no branch, and no address counted from
+            // its own.
+            const auto moved = memory.u32(*there);
+            const bool branches = (moved & 0x1c000000) == 0x14000000,
+                       counts =
+                           (moved & 0x1f000000) == 0x10000000 || (moved & 0x3b000000) == 0x18000000;
+            if (!branches && !counts)
+                std::memcpy(image.memory.data() + at, &moved, 4);
+        }
 }
 
 }  // namespace
@@ -390,6 +492,12 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
         if (each.flags & kExecutable)
             image.code.push_back({each.address, each.address + each.file_size});
     }
+    for (const auto& each : headers)
+        if (each.type == kNote)
+            if (const auto said = take_note(image, bytes, each.offset, each.file_size);
+                !said.empty())
+                return refuse("", each.address, said);
+    take_back_moved(image);
     const Bytes memory{image.memory};
 
     // The dynamic table: what runs before and after, and whether anything writes the code.
@@ -433,12 +541,20 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
                 auto& into = *static_cast<Gathered*>(context);
                 if (!*entry->name)
                     return;
+                const std::string_view version = entry->version ? entry->version : "";
                 if (!entry->defined) {
-                    import_of(into, entry->name, entry->weak != 0, entry->kind == kObjectSymbol);
+                    into.import_at[entry->number] =
+                        import_of(into, entry->name, version, entry->weak != 0,
+                                  entry->kind == kObjectSymbol);
                     return;
                 }
+                const Definition made{.address = entry->value, .weak = entry->weak != 0};
+                into.definition_at[entry->number] = made;
+                if (!version.empty())
+                    into.image.defined.try_emplace(std::format("{}@{}", entry->name, version),
+                                                   made);
                 if (!entry->hidden)
-                    into.defined.try_emplace(entry->name, entry->value);
+                    into.image.defined.try_emplace(entry->name, made);
                 if (entry->kind == kFunctionSymbol && into.image.in_code(entry->value) &&
                     !entry->hidden) {
                     into.image.exports.push_back({entry->name, entry->value});
@@ -473,11 +589,23 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
                 if (entry->symbol && !*entry->symbol)
                     made.absolute = true;
                 else if (entry->symbol) {
-                    if (const auto found = into.defined.find(entry->symbol);
-                        found != into.defined.end())
-                        made.value = found->second + entry->addend;
-                    else
-                        made.import_index = import_of(into, entry->symbol, false, false);
+                    const auto own = into.definition_at.find(entry->number);
+                    const auto other = into.import_at.find(entry->number);
+                    if (own != into.definition_at.end()) {
+                        made.value = own->second.address + entry->addend;
+                        if (own->second.weak && image.defined.contains(entry->symbol)) {
+                            const auto [at, is_new] =
+                                into.weak.try_emplace(entry->symbol, static_cast<std::uint32_t>(
+                                                                         image.weak.size()));
+                            if (is_new)
+                                image.weak.emplace_back(entry->symbol);
+                            made.weak = at->second;
+                        }
+                    } else {
+                        made.import_index = other != into.import_at.end()
+                                                ? other->second
+                                                : import_of(into, entry->symbol, "", false, false);
+                    }
                 }
                 image.pointers.push_back(made);
             },
@@ -578,7 +706,6 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
         image.functions.push_back(std::move(function));
     }
     gathered.image.names = std::move(gathered.names);
-    gathered.image.defined = std::move(gathered.defined);
     return std::move(gathered.image);
 }
 

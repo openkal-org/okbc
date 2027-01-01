@@ -142,6 +142,7 @@ int numbers(Op op) {
         case Op::caught:
         case Op::hold:
         case Op::held:
+        case Op::hear:
             return 1;
         case Op::bits_s:
         case Op::bits_u:
@@ -164,6 +165,7 @@ void write(std::string& out, const Function& function, const Instruction& each,
     line += name_of(each.op);
     switch (each.op) {
         case Op::constant:
+        case Op::place:
             line += std::format(" {} {}", name_of(each.type), each.immediate);
             break;
         case Op::load:
@@ -543,7 +545,7 @@ private:
                 what == name_of(Op::call_indirect) || what == name_of(Op::atomic_store) ||
                 what == name_of(Op::fence) || what == name_of(Op::memory_copy) ||
                 what == name_of(Op::memory_fill) || what == name_of(Op::hold) ||
-                what == name_of(Op::unwind)) {
+                what == name_of(Op::unwind) || what == name_of(Op::hear)) {
                 at_ = before;
                 operation(kNone, 0);
                 continue;
@@ -568,6 +570,7 @@ private:
         std::vector<Value> operands;
         switch (each.op) {
             case Op::constant:
+            case Op::place:
                 each.type = type(), each.immediate = number();
                 break;
             case Op::load:

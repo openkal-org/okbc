@@ -49,7 +49,7 @@ inline constexpr std::string_view kVersion = "0.1.0";
 
 // Which translation this is: one more with each change after which an image comes out as other
 // bytes. A module says it, and the name a module is kept under ends with it (`key`).
-inline constexpr std::uint32_t kTranslation = 2;
+inline constexpr std::uint32_t kTranslation = 3;
 
 enum class Target : std::uint8_t {
     wasm,  // a module as docs/spec/module.md describes it
@@ -79,6 +79,9 @@ struct Request {
     // module answers that call with `kal_err_not_supported` and is made as of a program that does
     // not import it.
     bool copies{true};
+    // An image without an entry is a library that a program opens as it runs, placed then. Alone,
+    // it lies at `base' as a program does, and the runner has every name it asks for.
+    bool alone{false};
     // The threads it works on, 0: as many as suit the image and the machine. What is made is the
     // same whatever their number.
     std::uint32_t threads{0};

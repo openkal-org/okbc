@@ -1500,6 +1500,14 @@ fcmpe s1, s2
 fccmp s1, s2, #3, gt
 fccmpe s1, s2, #9, le
 fcsel s0, s1, s2, mi
+fcvt s1, h2
+fcvt d1, h2
+fcvt h1, s2
+fcvt h1, d2
+fcvtl v1.4s, v2.4h
+fcvtl2 v1.4s, v2.8h
+fcvtn v1.4h, v2.4s
+fcvtn2 v1.8h, v2.4s
 fcvtzs w1, s2
 fcvtzs x1, s2
 fcvtzu w1, s2

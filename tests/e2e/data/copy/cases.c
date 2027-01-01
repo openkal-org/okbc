@@ -109,6 +109,21 @@ static void turns(void) {
     number("turns carried", carried);
 }
 
+/* Beneath functions that keep no calling convention: what they were handed goes on in the copy. */
+long through_others(long (*f)(long), long a);
+static int is_copy;
+static long maybe_copies(long which) {
+    if (which == 2 || which == 9)
+        is_copy |= copy() == 0;
+    return which * 100 + in;
+}
+static void handed(void) {
+    const long got = through_others(maybe_copies, in + 3);
+    number(is_copy ? "child handed" : "parent handed", got);
+    if (is_copy)
+        kal_exit(0);
+}
+
 /* Copies of copies, each a turn further. */
 static void chain(void) {
     long sum = 0;
@@ -170,6 +185,7 @@ void cases(void) {
     deep();
     looped();
     turns();
+    handed();
     chain();
     back();
     number("done", in);

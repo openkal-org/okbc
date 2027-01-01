@@ -26,15 +26,30 @@ bool comes_back(const Context& context, std::uint32_t word, std::uint64_t at) {
     if (flow.kind != Flow::call && flow.kind != Flow::jump && flow.kind != Flow::conditional)
         return true;  // through a register: not known
     const auto target = target_of(context, flow.target);
-    if (target.imported)
-        return !context.ends.contains(target.callee);
-    return target.callee >= context.returns.size() || context.returns[target.callee];
+    if (context.ends.contains(target.callee))
+        return false;
+    return target.imported || target.callee >= context.returns.size() ||
+           context.returns[target.callee];
 }
 
 // The values of one register that are followed one by one; past it, it is not said which.
 constexpr std::size_t kMostNumbers = 64;
 // Cases of a switch: more is no switch.
 constexpr std::uint64_t kMostCases = 65536;
+
+// How many values an index takes, counted from 0, as one number, so that the lesser of two bounds
+// is the lesser number: twice the count, and 1 more where it is only what the value can hold (a
+// mask's), of which a switch may use less. 0: nothing is said.
+constexpr std::uint32_t exactly(std::uint64_t count) {
+    return count <= kMostCases ? static_cast<std::uint32_t>(2 * count) : 0;
+}
+constexpr std::uint32_t at_most(std::uint64_t count) {
+    return count <= kMostCases ? static_cast<std::uint32_t>(2 * count + 1) : 0;
+}
+// What holds of a value that is one of two.
+constexpr std::uint32_t either(std::uint32_t one, std::uint32_t other) {
+    return one && other ? std::max(one, other) | ((one | other) & 1) : 0;
+}
 // In a set of tables: one of them is not known.
 constexpr std::uint64_t kNotKnown = ~std::uint64_t{0};
 // Runs put in within runs.
@@ -72,11 +87,13 @@ struct Held {
     Kind kind{unknown};
     std::uint8_t size{0}, shift{0};  // of `entry` and `target`: bytes of an entry, its shift
     bool by_sign{false};
-    bool address{false};     // of `numbers`: made as addresses are (ADR, ADRP)
-    std::uint32_t name{0};   // of `unknown`
-    std::uint32_t set{0};    // of `numbers`: they; of `entry` and `target`: where the table may lie
+    bool address{false};    // of `numbers`: made as addresses are (ADR, ADRP)
+    std::uint32_t name{0};  // of `unknown`
+    // Of `numbers`: they; of `entry` and `target`: where the table may lie; of `unknown`: the
+    // addresses it holds on some of the ways here, where the others say nothing of it.
+    std::uint32_t set{0};
     std::uint32_t bases{0};  // of `target`: what the entry is added to
-    std::uint32_t count{0};  // of `entry` and `target`: values the index takes, from 0; 0: not said
+    std::uint32_t count{0};  // of `entry` and `target`: the bound of the index (`exactly`)
     std::int64_t added{0};   // of `unknown`: to the value named; of `frame`: to the stack pointer
     bool operator==(const Held&) const = default;
 };
@@ -88,7 +105,7 @@ struct Slot {
     bool operator==(const Slot&) const = default;
 };
 
-// On every way here, the value named, plus `added`, is below `count`.
+// On every way here, the value named, plus `added`, is within the bound `count` (`exactly`).
 struct Fact {
     std::uint32_t name{0};
     std::int64_t added{0};
@@ -199,17 +216,6 @@ private:
         return at >= begin_ && at < end_ && !(at & 3);
     }
 
-    static bool moves_sp(std::uint32_t word) {
-        const bool to_sp = (word & 0x1f) == 31;
-        if ((word & 0x3f800000) == 0x11000000 && to_sp)  // ADD, SUB (immediate)
-            return true;
-        if ((word & 0x3fe00000) == 0x0b200000 && to_sp)  // ADD, SUB (extended register)
-            return true;
-        const bool single = (word & 0x3b200400) == 0x38000400,
-                   pair = (word & 0x3a800000) == 0x28800000;
-        return (single || pair) && ((word >> 5) & 0x1f) == 31;
-    }
-
     Jumps given_up() const {
         Jumps out;
         for (auto at = begin_; at + 4 <= end_; at += 4)
@@ -268,7 +274,7 @@ private:
     std::uint32_t count_of(const State& state, const Held& held) const {
         if (held.kind == Held::numbers) {
             const auto greatest = sets_[held.set].back();
-            return greatest < kMostCases ? static_cast<std::uint32_t>(greatest) + 1 : 0;
+            return greatest < kMostCases ? exactly(greatest + 1) : 0;
         }
         if (held.kind != Held::unknown)
             return 0;
@@ -277,15 +283,15 @@ private:
         return found != state.facts.end() && kByValue(*found) == key ? found->count : 0;
     }
     static void know(std::vector<Fact>& facts, std::uint32_t of, std::int64_t added,
-                     std::uint64_t count) {
-        if (!count || count > kMostCases)
+                     std::uint32_t count) {
+        if (!count)
             return;
         const auto key = std::pair{of, added};
         const auto found = std::ranges::lower_bound(facts, key, {}, kByValue);
         if (found != facts.end() && kByValue(*found) == key)
-            found->count = std::min(found->count, static_cast<std::uint32_t>(count));
+            found->count = std::min(found->count, count);
         else
-            facts.insert(found, {of, added, static_cast<std::uint32_t>(count)});
+            facts.insert(found, {of, added, count});
     }
     static void forget(std::vector<Fact>& facts, std::uint32_t of, std::int64_t added) {
         const auto key = std::pair{of, added};
@@ -341,9 +347,6 @@ private:
         const auto worked = [](const Held& each) {
             return each.kind == Held::target || each.kind == Held::computed;
         };
-        const auto lower = [](std::uint32_t mine, std::uint32_t theirs) {
-            return mine && theirs ? std::max(mine, theirs) : 0;
-        };
         if (held.kind == Held::mixed || another.kind == Held::mixed)
             return {.kind = Held::mixed};
         if (held.kind == Held::numbers && another.kind == Held::numbers) {
@@ -362,7 +365,7 @@ private:
                 auto out = held;
                 out.set = united(held.set, another.set);
                 out.bases = united(held.bases, another.bases);
-                out.count = lower(held.count, another.count);
+                out.count = either(held.count, another.count);
                 return out;
             }
             return {.kind = Held::mixed};
@@ -370,14 +373,24 @@ private:
         if (held.kind == Held::entry && another.kind == Held::entry && alike) {
             auto out = held;
             out.set = united(held.set, another.set);
-            out.count = lower(held.count, another.count);
+            out.count = either(held.count, another.count);
             return out;
         }
         const auto as = name({.kind = Name::met, .root = at | kMet, .holder = holder});
-        const auto count = lower(count_of(one, held), count_of(other, another));
+        const auto count = either(count_of(one, held), count_of(other, another));
         forget(facts, as, 0);
         know(facts, as, 0, count);
-        return {.kind = Held::unknown, .name = as};
+        // A table's address that one way has and another does not say: a switch goes by it, and one
+        // that comes with another address to a place that is not among the table's ends there.
+        const auto addresses = [](const Held& each) {
+            return each.kind == Held::unknown || (each.kind == Held::numbers && each.address)
+                       ? each.set
+                       : 0;
+        };
+        const auto some = united(addresses(held), addresses(another));
+        return {.kind = Held::unknown,
+                .name = as,
+                .set = sets_[some].size() <= kMostNumbers ? some : 0};
     }
 
     // What `into` holds, with what comes by another way. Whether it changed.
@@ -395,7 +408,7 @@ private:
         for (const auto& fact : into.facts) {
             const auto found = std::ranges::lower_bound(from.facts, kByValue(fact), {}, kByValue);
             if (found != from.facts.end() && kByValue(*found) == kByValue(fact))
-                out.facts.push_back({fact.name, fact.added, std::max(fact.count, found->count)});
+                out.facts.push_back({fact.name, fact.added, either(fact.count, found->count)});
         }
         for (unsigned r = 0; r < 31; ++r)
             out.x[r] = meet(into, into.x[r], from, from.x[r], at, r, out.facts);
@@ -600,6 +613,26 @@ private:
         } else {
             clobber(state, at, written_by(flow));
         }
+        // One that keeps no convention may have changed any register it touches, but of those a
+        // call keeps only the ones it was found to change, and its caller's frame.
+        if (flow.kind == Flow::call && context_.convention) {
+            const auto& handed = context_.convention->handed;
+            if (const auto found = handed.find(target_of(context_, flow.target).callee);
+                found != handed.end()) {
+                forget_frame(state);
+                const auto& effects = context_.convention->effects[found->first];
+                auto changed = effects.changes.general;
+                for (const auto& each : effects.restores)
+                    if (each.to < 31)
+                        changed |= std::uint64_t{1} << each.to;
+                constexpr std::uint64_t kKept = 0x3ff80000;  // x19 … x29
+                for (unsigned r = 0; r < 31; ++r)
+                    if ((found->second.those.general & ~kKept | changed) >> r & 1)
+                        state.x[r] = fresh(at, r);
+                state.sp = moved(state.sp, static_cast<std::uint64_t>(found->second.moves), at,
+                                 kRegisterSp);
+            }
+        }
         // A call that saves the registers is come back from again, after whatever was stored since.
         if (flow.kind == Flow::call)
             if (const auto target = target_of(context_, flow.target);
@@ -625,7 +658,7 @@ private:
         } else if ((condition == 2 && !taken) || (condition == 3 && taken)) {  // HS, LO
             count = of.with;
         }
-        know(state.facts, of.name, of.added, count);
+        know(state.facts, of.name, of.added, exactly(count));
     }
 
     // ── a jump through a register ──
@@ -685,25 +718,39 @@ private:
             why = "T-5: a switch whose table is not found";
         } else if (bases.size() != 1) {
             why = "T-5: a switch whose places are counted from one of several";
-        } else if (!held.count) {
-            why = "T-5: a switch whose bound is not found";
         } else {
+            // Where no comparison says how many cases there are, for the compiler knew what values
+            // there can be, the table says it: it ends where something else begins that the code
+            // has the address of, or before the first entry that leads out of the function. An
+            // entry too many is a place more that is never come to.
             const auto& memory = context_.image.memory;
-            const std::uint64_t bytes = std::uint64_t{held.count} * held.size;
+            const bool is_exact = held.count && !(held.count & 1);
+            const std::uint64_t most = held.count ? held.count / 2 : kMostCases;
             for (const auto table : tables) {
-                bool within = table <= memory.size() && bytes <= memory.size() - table;
-                for (std::uint32_t i = 0; within && i < held.count; ++i) {
+                auto count = most;
+                if (!is_exact) {
+                    const auto next = std::ranges::upper_bound(context_.referred, table);
+                    const auto end = next == context_.referred.end() ? memory.size() : *next;
+                    count = table < end ? std::min(count, (end - table) / held.size) : 0;
+                }
+                bool within =
+                    count && table <= memory.size() && count * held.size <= memory.size() - table;
+                for (std::uint64_t i = 0; within && i < count; ++i) {
                     std::uint64_t value = 0;
-                    std::memcpy(&value, memory.data() + table + std::uint64_t{i} * held.size,
-                                held.size);
+                    std::memcpy(&value, memory.data() + table + i * held.size, held.size);
                     if (held.by_sign)
                         value = static_cast<std::uint64_t>(sign_extend(value, held.size * 8));
                     const auto place = bases.front() + (value << held.shift);
                     within = inside(place);
+                    if (!within && !is_exact && i) {
+                        within = true;
+                        break;
+                    }
                     places.push_back(place);
                 }
                 if (!within) {
-                    why = "T-5: a switch that goes outside its function";
+                    why = is_exact ? "T-5: a switch that goes outside its function"
+                                   : "T-5: a switch whose bound is not found";
                     places.clear();
                     return;
                 }
@@ -769,8 +816,10 @@ private:
                     out.set = set_of(std::move(values));
                     return out;
                 }
-            case Held::frame:
             case Held::unknown:
+                out.set = 0;
+                [[fallthrough]];
+            case Held::frame:
                 out.added = plus(held.added, by);
                 return out;
             case Held::entry:
@@ -930,7 +979,7 @@ private:
                     made = {.kind = Held::numbers, .set = set_of(std::move(values))};
                 }
                 if (made.kind == Held::unknown && (*mask & (*mask + 1)) == 0 && *mask < kMostCases)
-                    know(state.facts, made.name, made.added, *mask + 1);
+                    know(state.facts, made.name, made.added, at_most(*mask + 1));
             }
             if (operation == 3) {
                 state.compared.reset();
@@ -944,6 +993,11 @@ private:
              (word & 0xffc00000) == 0x93400000) &&
             field(word, 21, 16) == 0)  // UXTB, UXTH, UXTW, SXTW: the same value, where the
             return put(rd, of(rn));    // compiler has bounded it
+        // SUB (extended register) from the stack pointer: a frame that is larger than one
+        // instruction's number.
+        if ((word & 0xffe06000) == 0xcb206000)
+            if (const auto by = single(of(rm)); by && of_sp(rn).kind == Held::frame)
+                return put_sp(rd, moved(of_sp(rn), 0 - (*by << field(word, 12, 10)), at, rd));
         const bool add_extended = (word & 0xffe00000) == 0x8b200000,
                    add_shifted = (word & 0xff200000) == 0x8b000000 && field(word, 23, 22) == 0;
         if (add_extended || add_shifted) {
@@ -997,15 +1051,20 @@ private:
                     forget_frame(state);
                 return;
             }
-            const bool indexed = index.kind == Held::unknown || index.kind == Held::numbers;
+            // An index that was read from a table itself is some number that its bytes hold.
+            const bool indexed = index.kind == Held::unknown || index.kind == Held::numbers ||
+                                 index.kind == Held::entry;
+            const auto count = index.kind != Held::entry         ? count_of(state, index)
+                               : index.by_sign || index.size > 2 ? 0
+                                                                 : at_most(1u << index.size * 8);
             Held made{.kind = Held::entry,
                       .size = static_cast<std::uint8_t>(size),
                       .by_sign = opc >= 2,
-                      .count = count_of(state, index)};
+                      .count = count};
             if (base.kind == Held::numbers && indexed)
                 made.set = base.set;
-            else if (rn != 31 && base.kind != Held::frame && index.kind == Held::unknown)
-                made.set = set_of({kNotKnown});
+            else if (rn != 31 && base.kind != Held::frame && indexed && index.kind != Held::numbers)
+                made.set = base.kind == Held::unknown && base.set ? base.set : set_of({kNotKnown});
             else
                 made = fresh(at, rd);
             return put(rd, made);
@@ -1096,11 +1155,45 @@ Jumps read_jumps(const Context& context, const image::Function& function, std::u
     return Reading{context, function, end}.run();
 }
 
+// A function of another image is known by its name alone: these are the ones that do not return by
+// what C, POSIX and the C++ ABI say of them, as the compiler took them not to. Of the C++
+// libraries' own, those that throw.
+bool never_returns(std::string_view name) {
+    constexpr std::array<std::string_view, 26> kNames{"kal_exit",
+                                                      "kal_abort",
+                                                      "oki_exit",
+                                                      "abort",
+                                                      "exit",
+                                                      "_exit",
+                                                      "_Exit",
+                                                      "quick_exit",
+                                                      "pthread_exit",
+                                                      "thrd_exit",
+                                                      "longjmp",
+                                                      "_longjmp",
+                                                      "siglongjmp",
+                                                      "__assert_fail",
+                                                      "__stack_chk_fail",
+                                                      "__cxa_throw",
+                                                      "__cxa_rethrow",
+                                                      "__cxa_bad_cast",
+                                                      "__cxa_bad_typeid",
+                                                      "__cxa_pure_virtual",
+                                                      "__cxa_deleted_virtual",
+                                                      "__cxa_call_terminate",
+                                                      "__cxa_call_unexpected",
+                                                      "__cxa_throw_bad_array_new_length",
+                                                      "_Unwind_Resume",
+                                                      "_ZSt9terminatev"};
+    return std::ranges::contains(kNames, name) ||
+           ((name.starts_with("_ZSt") || name.starts_with("_ZNSt")) && name.contains("__throw_"));
+}
+
 std::unordered_set<std::uint32_t> ending_imports(const Context& context) {
     std::unordered_set<std::uint32_t> out;
     for (std::size_t i = 0; i < context.callee_of_import.size(); ++i)
-        if (const auto& name = context.image.imports[i].name;
-            name == "kal_exit" || name == "kal_abort")
+        if (context.callee_of_import[i] != ir::kNone &&
+            never_returns(context.image.imports[i].name))
             out.insert(context.callee_of_import[i]);
     return out;
 }

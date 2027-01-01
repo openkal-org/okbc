@@ -36,6 +36,7 @@ inline constexpr std::int64_t kFrameSlot = ir::word::frame, kLinkSlot = ir::word
 
 // How a function of the image is called inside the module: x0 … x8 and sp in, x0 and x1 out.
 inline constexpr std::uint32_t kArguments = 9;
+inline constexpr std::uint32_t kSystemCall = 0xd4000001;  // svc #0
 
 // What the flags are of, at a place in a function.
 struct Flags {
@@ -77,6 +78,7 @@ struct Flow {
     unsigned reg{0};          // of `call_register` and `jump_register`
 };
 Flow flow_of(std::uint32_t word, std::uint64_t address);
+bool moves_sp(std::uint32_t word);  // whether an instruction writes the stack pointer
 
 // The flags a word leaves; nothing where it leaves them as they were.
 std::optional<Flags> flags_left(std::uint32_t word);
@@ -109,6 +111,14 @@ struct Registers {
     bool operator==(const Registers&) const = default;
 };
 
+// A register that holds what lay in the frame a function was gone into with: at `offset` from the
+// stack pointer or the frame pointer (`base`: 31, 29) it was entered with.
+struct FromFrame {
+    std::uint8_t to{0}, base{0};
+    std::int64_t offset{0};
+    auto operator<=>(const FromFrame&) const = default;
+};
+
 // What a function does that those who call it see.
 struct Effects {
     Registers takes;    // not arguments, whose values at its entry it makes something of
@@ -116,7 +126,18 @@ struct Effects {
     Registers gives;    // that may hold a value its instructions made, after the last of its calls
     Registers wants;    // that pass arguments, and may be read before they are written
     bool returns{false};
+    // Of a part of a function held apart, that is gone into with the frame there and takes it down:
+    // how far the stack pointer is moved where it returns (nothing: not always as far), and the
+    // registers it takes back from that frame.
+    std::optional<std::int64_t> moves{0};
+    std::vector<FromFrame> restores;
     bool operator==(const Effects&) const = default;
+};
+
+// What is handed to a function that keeps no convention, and how far it moves the stack pointer.
+struct Handed {
+    Registers those;
+    std::int64_t moves{0};
 };
 
 // A function of one run of instructions from its beginning to its end.
@@ -137,7 +158,12 @@ struct Convention {
     // one that does not keep the convention cannot be, with why.
     std::unordered_set<std::uint64_t> put_in;
     std::unordered_map<std::uint64_t, std::string> refused;
-    // Whether a function takes what is no argument, or changes a register a call keeps.
+    // Of each function that keeps no convention and is no run to be put in: every register that it,
+    // and what it goes on to, reads or writes. They go to it and come back through the memory
+    // (`Lifter::hand`).
+    std::unordered_map<std::uint32_t, Handed> handed;
+    // Whether a function takes what is no argument, changes a register a call keeps, or takes down
+    // a frame that it did not make.
     bool unconventional(std::uint32_t function) const;
     // Whether it leaves something in a register that a call need not keep.
     bool sets_scratch(std::uint32_t function) const;
@@ -148,24 +174,33 @@ struct Convention {
 struct Context {
     const image::Image& image;
     std::uint64_t base{0};
+    bool placed{false};  // a library: its addresses are counted from where its runner places it
+    bool binds{false};   // it goes together with other images as it is loaded, each by itself
     // The function of the module that each function of the image is, by the address it begins at.
     std::unordered_map<std::uint64_t, std::uint32_t> function_at;
     // The pointers of the image's data, by the address of the word that holds each.
     std::unordered_map<std::uint64_t, const image::Pointer*> pointer_at;
+    // Of `Image::systems`: the function that finds each, by its number in the module.
+    std::unordered_map<std::uint32_t, std::uint32_t> area_found_by;
     // The number in the module of each import of the image (kNone: not a function), and the first
     // that is one of the module's imports rather than a function of its own.
     std::vector<std::uint32_t> callee_of_import;
     std::uint32_t first_import{0};
+    std::uint32_t clock{ir::kNone};    // the import that gives the time, where the image asks it
+    bool hears{false};                 // some of `Image::systems` has a function to be told
     ir::Signature internal;            // of a function of the image
     ir::Signature external;            // of an import
     std::uint32_t signature_index{0};  // of `internal`, for calls through an address
-    // A word of the memory that 16 bytes are changed under, which wasm cannot do in one.
-    std::uint64_t lock{0};
+    // Of each of the functions that stand for a name of another image, from `first_bound' on.
+    std::uint32_t first_bound{ir::kNone}, bound{0};
     // Whether exceptions pass through frames of this image, so that every call hands on the frame
     // and link registers; and the functions that save their registers to be gone back to, as
     // `setjmp` does, by their numbers.
     bool frames{false};
     std::unordered_set<std::uint32_t> saving;
+    // What stands behind the call of `setjmp` in a function that hands its own return address on to
+    // it, as musl's `sigsetjmp` does: the activation that is gone back to is its caller's.
+    std::vector<image::Range> behind;
     // Whether the program can begin a copy of itself (`kal_space_start`), on whose engine stack
     // none of the caller's activations are. Each activation then writes what it holds to a record
     // as a `copy` passes it on the way out, and is made anew from that record behind the same call.
@@ -179,6 +214,9 @@ struct Context {
     std::unordered_set<std::uint32_t> ends;
     // The addresses of code the image's data points at, sorted.
     std::span<const std::uint64_t> pointed;
+    // The addresses that two instructions in a row make (ADRP, ADD), sorted: where something of the
+    // image's data begins.
+    std::span<const std::uint64_t> referred;
     // Of instruction words read ahead: which of x0 … x30 each writes (bits 0 to 30) and reads
     // (bits 32 to 62).
     const std::unordered_map<std::uint32_t, std::uint64_t>* used{nullptr};
@@ -186,6 +224,16 @@ struct Context {
     // write. A compiler that knows its callee keeps values in the others across the call.
     const std::vector<std::uint32_t>* clobbered{nullptr};
 
+    // Whether a function of the module calls one of another image, by its name.
+    bool is_bound(std::uint32_t function) const {
+        return function >= first_bound && function - first_bound < bound;
+    }
+    // An address of the image, in a function that is being built.
+    ir::Value address_in(ir::Builder& build, std::uint64_t address) const {
+        const auto at = static_cast<std::int64_t>(base + address);
+        return placed ? build.make(ir::Op::place, ir::Type::i64, {}, at)
+                      : build.constant(ir::Type::i64, at);
+    }
     std::uint32_t word_at(std::uint64_t address) const {
         std::uint32_t out = 0;
         if (address + 4 <= image.memory.size())
@@ -199,8 +247,13 @@ struct Target {
     std::uint32_t callee{ir::kNone};
     bool imported{false};
 };
+// Whether instructions stand around `address`, looked at from `begin` on at the earliest, or
+// constants that read as some here and there (find.cpp).
+bool is_code(const image::Image& image, std::uint64_t begin, std::uint64_t address);
 Target target_of(const Context& context,
                  std::uint64_t address);  // through a stub of the procedure linkage table
+// The function whose address the word at `at` holds.
+Target held_at(const Context& context, std::uint64_t at);
 
 // `used` and `clobbered`: what `Context` is to say of them, filled before anything is read by them.
 Convention convention_of(const Context& context, std::span<const image::Function> functions,
@@ -219,6 +272,10 @@ inline constexpr std::uint64_t kPutInAt = std::uint64_t{1} << 62;
 // A call of another kind written so changes nothing by being taken for one: a compiled program
 // reads after a call no register that the call may have changed.
 bool calls_descriptor(const Context& context, std::uint64_t at);
+// What an ADRP at `at` makes.
+std::uint64_t page_of(std::uint32_t word, std::uint64_t at);
+// The address of the descriptor whose function is called so at `at`.
+std::uint64_t descriptor_at(const Context& context, std::uint64_t at);
 
 // Which of x0 … x30 an instruction writes and reads, as `Context::used` says it.
 std::uint64_t general_used(std::uint32_t word);
@@ -444,10 +501,30 @@ private:
     void end_block(const Block& block, const Flow& flow);
     void call(const Target& target);
     void call_through(Value address);
+    // What a thread has of the variables of the image that the instruction being read is of: its
+    // number among `Image::systems`. `area`: where the calling thread's begins, asked for once and
+    // then held in a word of the task.
+    std::optional<std::uint32_t> system_here() const;
+    Value area(std::uint32_t which);
+    // A descriptor's call that what the front end noted tells the end of; false: of any other.
+    bool describe();
+    // A system call, by the function that the front end wrote for it; false: there is none.
+    bool call_system();
+    // What `calls` calls changes no register but x0.
+    void keeping(const std::function<void()>& calls);
+    // The registers of a call that keeps no convention: below the stack pointer of the call, where
+    // no function has anything, each at a place of its own.
+    const Handed* handed_to(const Target& target) const;
+    void hand(const Registers& those, Value stack, Value link);
+    void take_back(const Registers& those, Value stack);
+    void take_back(const Handed& from);  // after the call: where the stack pointer is then
     void before_call();
     void after_call();
-    void leave();  // give x0 and x1, the vector results in their words
+    // Gives x0 and x1, the vector results in their words, and what the function was handed, but
+    // where what it went on to `gave_back' that.
+    void leave(bool gave_back = false);
     void tail(std::uint64_t address);
+    void leave_to(std::uint32_t address);  // for another activation, by the register of its address
 
     // What could not be read, at the instruction being read: the block ends in a trap there.
     bool fail(std::string why) {
@@ -462,6 +539,9 @@ private:
     }
     Value i64(std::int64_t value) {
         return build_.constant(Type::i64, value);
+    }
+    Value placed_at(std::uint64_t address) {  // an address of the image
+        return context_.address_in(build_, address);
     }
     Value i32(std::int64_t value) {
         return build_.constant(Type::i32, value);
@@ -550,6 +630,10 @@ private:
     // The low part of a vector register as a scalar of `bytes`: an integer, or a float.
     Value scalar(unsigned reg, int bytes, bool floating);
     void set_scalar(unsigned reg, Value value);  // the rest of the register 0
+    // A number of half precision, by its bits, as one of single precision; and the bits of the
+    // half nearest to a number of single or double precision, the even one of two.
+    Value from_half(Value bits);
+    Value to_half(Value value);
     Value zero_vector() {
         return build_.vector({});
     }
@@ -621,8 +705,12 @@ private:
     std::vector<Resume> resumes_;
     std::uint32_t read_from_memory_{
         0};  // registers loaded in this block through a base that is no frame's
+    const Handed* handed_{nullptr};  // what this function is handed, if it is
+    std::uint32_t constant_{0};      // registers given a constant in this block
     bool replaces_sp_{false};
-    bool tail_{false};  // the call being written does not come back here
+    std::optional<Value> moves_sp_by_;  // what was added to sp in this block, where it is known
+                                        // only as the function runs
+    bool tail_{false};                  // the call being written does not come back here
     // The places a jump that goes anywhere may come to, as `Jumps::landings` says them.
     std::vector<std::uint64_t> landings_;
     std::uint64_t free_{0};

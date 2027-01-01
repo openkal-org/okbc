@@ -28,16 +28,17 @@ end writes is compared with it.
 ## What is translated
 
 Programs of Alpine Linux for aarch64, made into images with their libraries and translated, run under Node and write
-what they write natively: busybox, git, Lua, Python (with its built-in modules), Perl, jq, SQLite's shell, QuickJS,
-gawk, mawk, sed, grep, bc, dc, gzip, bzip2, zstd, file, diff, patch, bison, flex with m4 as its child, tree, and
-MicroPython but for 7 places of libffi's switch of stacks, which are reported. clangd, and clang 23, are translated
-whole. A library's thread-local variables are each thread's own.
+what they write natively: busybox, git, Lua, Python, Perl, jq, SQLite's shell, QuickJS, gawk, mawk, sed, grep, bc, dc,
+gzip, bzip2, zstd, file, diff, patch, bison, flex with m4 as its child, make, less, Tcl, tree, MicroPython, OpenSSL
+with its assembly, and of those in Rust ripgrep, bat, tokei and the tools of uutils. clangd, and clang 23, are
+translated whole. What a program and its libraries have for each thread is each thread's own. A library that a program
+opens as it runs (`dlopen`) is an image of its own, translated by itself: 58 extension modules of Python are, and 47
+of Perl, and C++ exceptions pass between such a library and its program. Handlers of signals run also while a program
+computes: an interruption ends a loop of Python.
 
-Refused, with the reason: thread-local variables of the program's own, and a library's reached otherwise than by a
-descriptor. Not there: signals, which openkal has not (xz stops for want of them); a library loaded as the program runs
-(`dlopen`), so Python's extension modules; code that a program writes as it runs (PCRE2's JIT, `grep -P`). A program
-stops where its C library has no answer, as tclsh does at `pthread_atfork`, and make at every command it starts, which
-it starts by `posix_spawn` with `POSIX_SPAWN_USEVFORK` (`make -n` runs).
+Not there: code that a program writes as it runs. PCRE2 matches without its JIT then, and a callback of Python's
+`ctypes` is refused. A program stops where its C library has no answer: over libokrt 1.0.4 xz, which asks for a handler
+of SIGTSTP, and ripgrep with more than one thread, which waits by an operation of `futex` that the library has not yet.
 
 ## Documents
 

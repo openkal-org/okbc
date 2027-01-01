@@ -28,6 +28,16 @@ std::optional<std::uint64_t> bit_mask(unsigned n, unsigned immr, unsigned imms, 
     return wide ? out : out & 0xffff'ffff;
 }
 
+bool moves_sp(std::uint32_t word) {
+    const bool to_sp = (word & 0x1f) == 31;
+    if ((word & 0x3f800000) == 0x11000000 && to_sp)  // ADD, SUB (immediate)
+        return true;
+    if ((word & 0x3fe00000) == 0x0b200000 && to_sp)  // ADD, SUB (extended register)
+        return true;
+    const bool single = (word & 0x3b200400) == 0x38000400, pair = (word & 0x3a800000) == 0x28800000;
+    return (single || pair) && ((word >> 5) & 0x1f) == 31;
+}
+
 Flow flow_of(std::uint32_t word, std::uint64_t address) {
     const auto relative = [&](std::int64_t offset) {
         return address + static_cast<std::uint64_t>(offset * 4);
@@ -304,7 +314,7 @@ bool Lifter::data_immediate(std::uint32_t word) {
     const bool wide = bit(word, 31);
     const auto type = width(wide);
     const auto rd = field(word, 4, 0), rn = field(word, 9, 5);
-    const auto pc = context_.base + real_of(now_);
+    const auto pc = real_of(now_);
     switch (field(word, 25, 23)) {
         case 0:
         case 1:
@@ -313,7 +323,7 @@ bool Lifter::data_immediate(std::uint32_t word) {
                 const auto value = bit(word, 31) ? (pc & ~std::uint64_t{0xfff}) +
                                                        static_cast<std::uint64_t>(offset * 4096)
                                                  : pc + static_cast<std::uint64_t>(offset);
-                set(rd, i64(static_cast<std::int64_t>(value)));
+                set(rd, placed_at(value));
                 return true;
             }
         case 2:
@@ -734,7 +744,10 @@ bool Lifter::system(std::uint32_t word) {
     }
     switch (word & 0xffffffe0) {
         case 0xd53bd040:
-            set(rt, build_.make(Op::slot_get, Type::i64, {}, kThreadSlot));
+            if (const auto own = system_here(); own && context_.image.systems[*own].pointed)
+                set(rt, area(*own));
+            else
+                set(rt, build_.make(Op::slot_get, Type::i64, {}, kThreadSlot));
             return true;  // MRS TPIDR_EL0
         case 0xd53bd0a0:
             set(rt, i64(0));
@@ -769,6 +782,32 @@ bool Lifter::system(std::uint32_t word) {
                 build_.open(stop);
                 build_.trap();
                 build_.open(on);
+                return true;
+            }
+        case 0xd53b2400:
+        case 0xd53b2420:
+            return fail("X: a random number of the processor's");  // RNDR, RNDRRS
+        case 0xd5380000:
+            return fail("X: a register that says which processor it is");  // MIDR_EL1
+        case 0xd53b2520:                                                   // GCSPR_EL0
+        case 0xd50b7700:  // GCSPUSHM, GCSPOPM, GCSSS1, GCSSS2
+        case 0xd52b7720:
+        case 0xd50b7740:
+        case 0xd52b7760:
+            return fail("X: a guarded stack");
+        case 0xd53b4240:
+        case 0xd51b4240:
+            return fail("X: a register of SME");  // SVCR
+        case 0xd53be000:
+            set(rt, i64(1'000'000'000));
+            return true;  // CNTFRQ_EL0: the counter below counts nanoseconds
+        case 0xd53be040:
+        case 0xd53be0c0:
+            {  // CNTVCT_EL0, CNTVCTSS_EL0
+                if (context_.clock == ir::kNone)
+                    return fail("the counter of time, in an image that does not ask for the time");
+                const std::vector<Value> none(kArguments, i64(0));
+                set(rt, build_.call(context_.clock, context_.external, none));
                 return true;
             }
         case 0xd53b00e0:

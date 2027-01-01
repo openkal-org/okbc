@@ -26,7 +26,20 @@ inline constexpr std::int64_t frame = 12, link = 13;  // x29 and x30, as a call 
 inline constexpr std::int64_t resume =
     14;  // the record the next activation is made anew from, or 0
 inline constexpr std::uint32_t plain = 14, with_resumption = 15;  // how many there are
+// From here on, where the image has such: what the task has of the variables of threads of each
+// image, or 0 where that is not known.
+inline constexpr std::int64_t areas = with_resumption;
+inline constexpr std::int64_t most = 1024;
 }  // namespace word
+
+// Words among the first 65536 bytes of the memory, where nothing of an image lies, that every
+// module over it shares: the one that 16 bytes are changed under, which wasm cannot do in one, and
+// the one that stops the program, and before it the one that says that the program is asked for
+// something, which are read as one; whether it hears that now; and the numbers of the images that
+// lie in each part of the memory (docs/spec/module.md, M-21, M-29, M-26).
+namespace low {
+inline constexpr std::uint64_t lock = 112, hearing = 116, asked = 120, stop = 124, images = 32768;
+}  // namespace low
 
 // What an activation keeps in its record for a copy of the program to make it anew with, by number
 // (`hold`, `held`). The lower halves of v8 … v15 are kept, as a call keeps them.
@@ -41,6 +54,7 @@ inline constexpr std::int64_t kept = 21;  // from here, what was kept at the cal
 
 enum class Op : std::uint8_t {
     constant,  // the bits of `immediate`
+    place,     // an address of what is placed where its runner says: `immediate` past that
     // Two integers of one type.
     add,
     sub,
@@ -202,6 +216,9 @@ enum class Op : std::uint8_t {
              // that follows
     held,    // (i64 record): what the record holds at `immediate`
     unwind,  // (i64): out of every activation, each writing its record below what the address names
+    hear,    // (i64 sp): at the head of a loop, where the program is asked for something: the
+             // function whose address is at the address `immediate` is called, its stack ending
+             // at sp
     count_
 };
 

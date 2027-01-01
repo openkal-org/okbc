@@ -235,7 +235,7 @@ std::expected<Printed, std::string> both_ways(std::string_view what,
                    loaded,        made->report.gaps.size(), outlined};
 }
 
-// The image of data/pieces with the two functions of refused.s in it.
+// The image of data/pieces with the function of refused.s in it.
 std::expected<std::vector<char>, std::string> pieces_refused() {
     const auto data =
         std::filesystem::path{std::source_location::current().file_name()}.parent_path() / "data";
@@ -262,6 +262,8 @@ std::expected<std::vector<char>, std::string> pieces_refused() {
                                          file("program", "note.s"),
                                          file("pieces", "cases.c"),
                                          file("pieces", "pieces.s"),
+                                         file("pieces", "handed.s"),
+                                         file("pieces", "behind.s"),
                                          file("pieces", "refused.s")},
                                 .cwd = there,
                                 .timeout = std::chrono::minutes{2}});
@@ -368,10 +370,10 @@ void images_run_as_they_are() {
         std::string_view driver{kDriver};
     };
     for (const auto& [what, sources, flags, driver] :
-         {Case{"jumps", {"cases.c", "jump.s"}, {}},
+         {Case{"jumps", {"cases.c", "jump.s", "mask.s"}, {}},
           Case{"crypto", {"cases.c"}, {"-march=armv8.2-a+aes+sha2+sha3"}},
           Case{"deep", {"cases.c", "../jumps/jump.s"}, {"-fno-optimize-sibling-calls"}, kNarrow},
-          Case{"copy", {"cases.c", "../jumps/jump.s"}, {}, kCopying}}) {
+          Case{"copy", {"cases.c", "handed.s", "../jumps/jump.s"}, {}, kCopying}}) {
         const auto printed = both_ways(what, sources, flags, driver, true, true);
         expect(fatal(printed.has_value())) << what << ": " << (printed ? "" : printed.error());
         const auto lines = [](const std::string& text) {
@@ -394,7 +396,7 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
     "Programs.PrintWhatTheProcessorMakesThemPrint", tag{"translate"}, [] {
         "setjmp, a table of places, last calls and 16 bytes as one"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                const auto printed = both_ways("jumps", {"cases.c", "jump.s"});
+                const auto printed = both_ways("jumps", {"cases.c", "jump.s", "mask.s"});
                 expect(fatal(printed.has_value())) << (printed ? "" : printed.error());
                 expect(printed->gaps == 0u) << printed->gaps << " places are not translated";
                 expect(fatal(printed->processor.contains("two-places"))) << printed->processor;
@@ -405,7 +407,7 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
 
         "the same built without optimisation, where what a switch is upon lies in the frame"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                const auto printed = both_ways("jumps", {"cases.c", "jump.s"}, {"-O0"});
+                const auto printed = both_ways("jumps", {"cases.c", "jump.s", "mask.s"}, {"-O0"});
                 expect(fatal(printed.has_value())) << (printed ? "" : printed.error());
                 expect(printed->gaps == 0u) << printed->gaps << " places are not translated";
                 expect(fatal(printed->processor.contains("twice"))) << printed->processor;
@@ -460,7 +462,7 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
         "a copy of the program returns through callers that are not on its engine stack"_test
             [clang_compiler][lld][linux_processor][node] = [] {
                 const auto printed =
-                    both_ways("copy", {"cases.c", "../jumps/jump.s"}, {}, kCopying);
+                    both_ways("copy", {"cases.c", "handed.s", "../jumps/jump.s"}, {}, kCopying);
                 expect(fatal(printed.has_value())) << (printed ? "" : printed.error());
                 expect(printed->gaps == 0u) << printed->gaps << " places are not translated";
                 expect(fatal(printed->processor.contains("done"))) << printed->processor;
@@ -471,8 +473,8 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
 
         "translated to make no copies, the call that would begin one fails and the program goes on"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                const auto printed =
-                    both_ways("copy", {"cases.c", "../jumps/jump.s"}, {}, kCopying, false);
+                const auto printed = both_ways("copy", {"cases.c", "handed.s", "../jumps/jump.s"},
+                                               {}, kCopying, false);
                 expect(fatal(printed.has_value())) << (printed ? "" : printed.error());
                 expect(fatal(printed->processor.contains("child"))) << printed->processor;
                 expect(!printed->translated.contains("child") &&
@@ -482,7 +484,8 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
 
         "setjmp and calls handed on in a program that can begin a copy of itself"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                const auto jumps = both_ways("jumps", {"cases.c", "jump.s"}, {"-DCAN_COPY"});
+                const auto jumps =
+                    both_ways("jumps", {"cases.c", "jump.s", "mask.s"}, {"-DCAN_COPY"});
                 expect(fatal(jumps.has_value())) << (jumps ? "" : jumps.error());
                 expect(jumps->gaps == 0u) << jumps->gaps << " places are not translated";
                 expect(jumps->translated == jumps->processor)
@@ -500,30 +503,28 @@ E2E Programs__PrintWhatTheProcessorMakesThemPrint{
                 expect(deep->noted.contains("handed on ")) << deep->noted;
             };
 
-        "functions that keep no calling convention, as an outliner makes them, are put into their callers"_test
+        "functions that keep no calling convention are put into their callers, or handed every register"_test
             [clang_compiler][lld][linux_processor][node] = [] {
-                runs_as_it_did(both_ways("pieces", {"cases.c", "pieces.s"},
+                runs_as_it_did(both_ways("pieces", {"cases.c", "pieces.s", "handed.s", "behind.s"},
                                          {"-Oz", "-mllvm", "-enable-machine-outliner=always",
                                           "-fstack-protector-all"},
                                          kCopying));
-                runs_as_it_did(
-                    both_ways("pieces", {"cases.c", "pieces.s"}, {"-Os", "-moutline"}, kCopying));
+                runs_as_it_did(both_ways("pieces", {"cases.c", "pieces.s", "handed.s", "behind.s"},
+                                         {"-Os", "-moutline"}, kCopying));
             };
 
-        "one that cannot be put in is refused where it is called"_test[clang_compiler][lld] = [] {
-            const auto gaps = refused_of_pieces();
-            expect(fatal(gaps.has_value())) << (gaps ? "" : gaps.error());
-            const auto refused_in = [&](std::string_view function) {
-                return std::ranges::any_of(*gaps, [&](const auto& gap) {
-                    return gap.function == function && gap.rule == "T-7";
-                });
+        "one that goes on to any in a program that copies itself is refused where it is called"_test
+            [clang_compiler][lld] = [] {
+                const auto gaps = refused_of_pieces();
+                expect(fatal(gaps.has_value())) << (gaps ? "" : gaps.error());
+                const auto refused_in = [&](std::string_view function) {
+                    return std::ranges::any_of(*gaps, [&](const auto& gap) {
+                        return gap.function == function && gap.rule == "T-7";
+                    });
+                };
+                expect(refused_in("calls_gone"));
+                expect(gaps->size() == 1u) << gaps->size() << " places are not translated";
             };
-            expect(refused_in("calls_looping"));
-            expect(refused_in("again"));
-            expect(refused_in("calls_itself_through"));
-            for (const auto& gap : *gaps)
-                expect(gap.rule == "T-7") << gap.function << ": " << gap.rule << " " << gap.what;
-        };
 
         "the same bytes and places from one thread, two and seven"_test[clang_compiler][lld] = [] {
             same_from_any_number_of_threads();

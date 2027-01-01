@@ -245,6 +245,8 @@ private:
                 return takes(0) && result() && each.type != Type::none && each.type != Type::v128
                            ? ""
                            : "no operand, a type";
+            case Op::place:
+                return takes(0) && result() && each.type == Type::i64 ? "" : "no operand, an i64";
             case Op::add:
             case Op::sub:
             case Op::mul:
@@ -366,6 +368,8 @@ private:
                            : "a record's address, and an i64 or a vector";
             case Op::unwind:
                 return takes(1) && nothing() && type_at(0) == Type::i64 ? "" : "an address";
+            case Op::hear:
+                return takes(1) && nothing() && type_at(0) == Type::i64 ? "" : "a stack pointer";
             case Op::resumed:
                 return takes(0) && result() && each.type == Type::i32 ? "" : "an i32";
             case Op::caught:
@@ -390,12 +394,12 @@ private:
                            ? ""
                            : "a variable there is, and a value it takes";
             case Op::slot_get:
-                return takes(0) && result() && each.immediate >= 0 && each.immediate < 64
+                return takes(0) && result() && each.immediate >= 0 && each.immediate < word::most
                            ? ""
                            : "a word";
             case Op::slot_set:
                 return takes(1) && nothing() && type_at(0) == each.type && each.immediate >= 0 &&
-                               each.immediate < 64
+                               each.immediate < word::most
                            ? ""
                            : "a word and its value";
             case Op::call:

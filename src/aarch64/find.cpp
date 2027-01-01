@@ -72,6 +72,29 @@ bool switch_base(const Text& text, std::uint64_t at, std::uint64_t target) {
 
 }  // namespace
 
+// Whether instructions stand around an address: constants may lie among them, whose addresses are
+// made as those of functions are, and which read as branches here and there. What is looked at goes
+// from the last way out before it, or from `begin`, to the next one.
+bool is_code(const image::Image& image, std::uint64_t begin, std::uint64_t address) {
+    const Text text{image};
+    constexpr std::uint64_t kLooked = 64 * 4;
+    const auto goes_away = [&](std::uint64_t at) {
+        const auto kind = flow_of(text.word(at), at).kind;
+        return kind == Flow::jump || kind == Flow::leave || kind == Flow::stop ||
+               kind == Flow::jump_register;
+    };
+    auto from = address;
+    while (from > begin && address - from < kLooked && !goes_away(from - 4))
+        from -= 4;
+    for (auto at = from; text.holds(at) && at < address + kLooked; at += 4) {
+        if (const auto read = lift_one(text.word(at), at); !read && read.error().starts_with("T-3"))
+            return false;
+        if (at >= address && goes_away(at))
+            break;
+    }
+    return true;
+}
+
 std::vector<std::uint64_t> functions_by_descent(const image::Image& image) {
     const Text text{image};
     std::set<std::uint64_t> starts;
@@ -93,7 +116,8 @@ std::vector<std::uint64_t> functions_by_descent(const image::Image& image) {
         return function && address != function->address;
     };
     const auto add = [&](std::uint64_t address) {
-        if (text.holds(address) && !text.stub(address) && !within(address))
+        if (text.holds(address) && !text.stub(address) && !starts.contains(address) &&
+            !within(address) && (recorded(address) || is_code(image, address, address)))
             starts.insert(address);
     };
     for (const auto& function : image.functions)
@@ -105,8 +129,10 @@ std::vector<std::uint64_t> functions_by_descent(const image::Image& image) {
         for (auto at = range.begin; at + 4 <= range.end && at + 4 <= image.memory.size(); at += 4) {
             const auto word = text.word(at);
             const auto flow = flow_of(word, at);
-            if (flow.kind == Flow::call && text.holds(flow.target) && !text.stub(flow.target))
-                starts.insert(flow.target);  // what is called is a function, wherever it lies
+            // What is called is a function, wherever it lies.
+            if (flow.kind == Flow::call && text.holds(flow.target) && !text.stub(flow.target) &&
+                !starts.contains(flow.target) && is_code(image, range.begin, at))
+                starts.insert(flow.target);
             if (word == 0xa9bf7bf0)
                 starts.insert(at);  // the head of the procedure linkage table
             if (const auto made = made_address(text, at); made && !switch_base(text, at, *made))
@@ -130,7 +156,8 @@ std::vector<std::uint64_t> functions_by_descent(const image::Image& image) {
                     continue;
                 if (text.holds(flow.target) && !text.stub(flow.target) &&
                     !starts.contains(flow.target) &&
-                    !(within(flow.target) && recorded(flow.target) == recorded(at)))
+                    !(within(flow.target) && recorded(flow.target) == recorded(at)) &&
+                    is_code(image, *each, at) && is_code(image, flow.target, flow.target))
                     found.push_back(flow.target);
             }
         }

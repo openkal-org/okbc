@@ -8,9 +8,26 @@ openkal in the module's host; it knows nothing of okbc but this.
 | | |
 |---|---|
 | M-1 | The module imports its memory, `okbc.memory`: wasm32, shared, with a maximum of 65536 pages. The runner makes a shared memory of at least ⌈`end` / 65536⌉ pages, with any maximum up to that. |
-| M-2 | The image lies at `okbc.base`, an exported constant (`i32`), a multiple of 65536 and not 0, as a loader maps it: its ELF header and program headers are there where they lie in a loaded segment, as in every image `okld` writes, and with them the dynamic section and the notes. The bytes of the instructions that were translated read as 0: nothing runs them there, and what lies among them that is not an instruction is kept. The first 65536 bytes hold nothing. |
+| M-2 | The image lies at `okbc.base`, an exported constant (`i32`), a multiple of 65536 and not 0, as a loader maps it: its ELF header and program headers are there where they lie in a loaded segment, as in every image `okld` writes, and with them the dynamic section and the notes. The bytes of the instructions that were translated read as 0: nothing runs them there, and what lies among them that is not an instruction is kept. The first 65536 bytes hold nothing of the image: see [below](#the-first-65536-bytes). |
 | M-3 | `okbc.end`, an exported constant (`i32`), is the first address past the image and what the module keeps with it. What lies above is the runner's to give out (`kal_alloc`, `kal_region_*`, `kal_map_*`). |
 | M-4 | Pointers in memory are 64 bits wide, their upper half 0. |
+
+### The first 65536 bytes
+
+Nothing of an image lies there, and a runner gives them to a program as zeros. Every module over the memory shares
+these words:
+
+| At | |
+|---|---|
+| 112 | a lock under which 16 bytes are changed as one, which WebAssembly has no operation for |
+| 116 | not 0 while a handler runs at a turn of a loop (M-29) |
+| 120 | the word that says that the program is asked for something (M-29) |
+| 124 | the word that stops the program (M-21) |
+| 32768 … 65535 | the numbers of the images that lie in each part of the memory (M-25) |
+
+The bytes from 1024 to 32767 are the runner's own.
+
+### What is written there
 
 The module writes its data and its relocated pointers into memory as it is instantiated, once for each memory: a
 second instance over the same memory is told by the global `okbc.started` (imported, `i32`; not 0: the memory is
@@ -47,10 +64,36 @@ before it enters the module: the image then reads 0 for the name and does not ca
 
 ## Libraries
 
+A library comes to a program in one of two ways: with it, in one module, or as it runs, as a module of its own.
+
+### A library that is merged
+
 An image that needs others, such as a C library, is translated with them into one module: each library lies after what
-comes before it, at a multiple of 65536, and a name one of them defines is bound to it, the image's first. What runs
-before and after each is in the arrays the image's dynamic section names, the libraries' first. A name none of them
-defines is imported (M-5).
+comes before it, at a multiple of 65536, and a name one of them defines is bound to it, the image's first. A name that
+was linked with a version is bound to the definition of that version, where the library's names have versions. A name
+that a library defines weakly and the image other than weakly is the image's for all of them. What runs before and after
+each is in the arrays the image's dynamic section names, the libraries' first. A name none of them defines is imported
+(M-5).
+
+### A library that is opened
+
+A program opens a library as it runs (`oki_open`, which `dlopen` is made of). An image without an entry is translated
+as such a library: a module that can be placed anywhere in the memory of a program that is there already. Each engine
+thread of the program has an instance of each, made when a call first goes there.
+
+| | |
+|---|---|
+| M-22 | The module's addresses, those of `okbc.base`, `okbc.end` and every section included, are counted from where the library is placed, and the runner says where that is: `okbc.at`, an imported constant (`i64`), a multiple of 262144. What the library takes, `okbc.end` bytes from there, is the runner's to provide, as zeros, and no other image lies in the same 262144 bytes. The first 65536 of them hold nothing of the library and are the runner's own. |
+| M-23 | The library and the program share what an engine thread has: the library imports `okbc.images`, `okbc.leave` and `okbc.copy`, which the program exports (a table of functions; the tags of M-13 and M-20), beside the memory, `okbc.room`, `okbc.deeper`, `okbc.reach` and the functions `kal.…` that it asks for, as a program does (M-5). |
+| M-24 | The first instance (`okbc.started` 0) writes the library's data. The runner then completes it, before anything runs: to each word (`i64`) named in the custom section `okbc.moved` it adds `okbc.at`; to each word listed under `bound` it adds the address of the definition of that name, which it looks for as a loader does: in the images the library needs, in the program, and in those opened for everybody; of a `version`, where the definitions have any. What an image defines weakly and the program other than weakly is the program's. A name nobody defines refuses the library, or, where it is `weak`, leaves 0. A name with `own` is one the library defines weakly itself: where the program defines it other than weakly the program's address is added, and otherwise `okbc.at` + `own`. |
+| M-25 | The images of a program are numbered: the program is 0, and a library has a number from 1 to 65535 under which no engine thread still has an instance of another. The runner writes the number (`u16`, the lowest byte first) for each 262144 bytes that a library takes, at 32768 + 2 × ⌊address / 262144⌋, once it is complete, and 0 there when it is gone. |
+| M-26 | A call through an address that the calling module does not have goes by the number of the image that lies there: to the function in `okbc.images` at that number, which is the `okbc.arrive` of the instance that this thread has of it. Where the table has none there, the module calls the import `okbc.reach(number: i32)`, in which the runner makes the instance, lengthens the table where it is short and puts the `okbc.arrive` in. |
+| M-27 | `okbc.enter` of the program enters a function of a library by its address as it does one of the program. So are the library's initialisers and finalisers called, which its dynamic section names; the runner calls the initialisers when what the library needs has been initialised. |
+| M-28 | A program translated from an image that imports `oki_open` may open libraries: the custom section says `opens`, and the module imports `okbc.reach` and has the exports of M-23. So may one whose image needs libraries that it was not translated with: it has `needed` and `bound` as a library has, with addresses of the program, and the runner opens what it needs and binds the names before anything of the program runs. The names others may bind to are in the custom section `okbc.names` of the program and of each library: `{"names": {name: address, …}, "weak": [name, …]}`, a name that has a version also as `name@version`, and those defined weakly once more under `weak`. |
+
+`kal_space_start` is the program's: a library that asks for it is bound to the program's function of that name. A copy
+of the program has the libraries in the memory that was copied, and its instances of them are made as they are
+called. `setjmp` is known by its name where it is another image's.
 
 ## How it is entered
 
@@ -78,6 +121,7 @@ seconds, and WebKit not at all while it is in a loop of WebAssembly. A module th
 | | |
 |---|---|
 | M-21 | The module reads the word (`i32`) at the address `stop` of its memory, which the custom section names, at each turn of every loop. Where it is not 0, the instance traps (`unreachable`). The runner writes it to end the program: every instance over that memory which computes traps within one turn, and one that waits in a call of the runner's is the runner's to end. The address is among the first 65536 bytes, where nothing of the image lies, and a runner that gives the memory to another program writes 0 there first. |
+| M-29 | A module made from a program of Linux can be told that the program is asked for something, as by an interruption typed at its terminal. The custom section then names a second word, `asked`, 4 bytes before `stop`, and the module imports a mutable global `okbc.main` (`i32`), which the runner keeps at 1 while the program's main thread runs in the instance, and at 0 otherwise. The runner writes 1 to the word once it has told the program in openkal's way (`kal_process_stop_requested`). The main thread finds it at the next turn of a loop, writes 0, and calls its C library there, which runs the handler the program has for it; a handler may return into the loop or leave it. A loop of a few instructions that calls nothing does not look, but for one that looks at one place of the memory at every turn. What waits in a call of the runner's finds the request by itself. While a handler runs so, `kal_space_start` answers `kal_err_not_supported`. |
 
 ## Calls deeper than a thread
 
@@ -89,7 +133,7 @@ An engine gives a thread a stack of its own size, which no interface names; in W
 | M-15 | The module imports a mutable global `okbc.room` (`i32`): the bytes of engine stack that the runner says this instance's thread still has. The module reads it when it is instantiated and each time `okbc.continue` is entered, counts from there in a global of its own, and does not write it. A function that can be on a cycle of calls takes from it on entry what it costs, and gives it back on every way out, an exception it catches among them. The cost is counted as the engine's first tier lays a frame out, 16 bytes for each parameter, local and operand at its deepest and 128 more, of the function and of the chain of calls under it that keeps no account. |
 | M-16 | `okbc.least`, an exported constant (`i32`), is at least the most any one function takes. A runner gives each instance no less, or a call would be handed on for ever. |
 | M-17 | Where less is left than a function takes, it is not entered: its call is written to a block on the program's stack, under the stack pointer and 128 bytes below it, and the import `okbc.deeper(block: i64)` is called. The runner has the export `okbc.continue(block: i64)` called in another instance over the same memory, on another thread, with that instance's own room, and returns from `okbc.deeper` once that has returned. |
-| M-18 | What the block holds is the module's alone; the runner needs its address and nothing else. An exception by which the continued call is left (M-13, M-20) is kept in the block and thrown again where `okbc.deeper` returns. |
+| M-18 | What the block holds is okbc's alone; the runner needs its address and nothing else. It is the same for every module of one translation, since a call of a library is continued by way of the program's module. An exception by which the continued call is left (M-13, M-20) is kept in the block and thrown again where `okbc.deeper` returns. |
 
 The program sees nothing of it: the memory, the stack pointer and the words of the task are the same.
 
@@ -105,8 +149,13 @@ A custom section `okbc` holds JSON:
 | `sha256` | of the image the module was made from, in hexadecimal |
 | `base`, `end`, `entry` | the values of the exports of those names, so that the memory can be made before the module is instantiated |
 | `stop` | the address of the word that stops the program (M-21); a module without it is ended with its worker alone |
+| `asked` | the address of the word that says that the program is asked for something, where the module looks at it (M-29) |
 | `imports` | the names imported as `kal.<name>` |
-| `libraries` | `[{"name": …, "at": address}]`: the libraries merged into the image, and where each lies, its ELF header there as the image's is at `base` |
+| `opens` | true where the program may open libraries (M-28) |
+| `library` | of a library that is opened: the name others need it by, which may be empty; a program does not have the key |
+| `needed` | of such a library, and of a program that was translated without libraries it needs: their names |
+| `bound` | of the same: `[{"name": …, "weak": true, "version": …, "own": address, "at": [address, …]}]`: the names of other images and the words their addresses are added to (M-24); `weak`, `version` and `own` only where there is such |
+| `libraries` | `[{"name": …, "at": address, "sha256": …}]`: the libraries merged into the image, where each lies, its ELF header there as the image's is at `base`, and the digest of the image it was |
 | `weak` | `[{"name": …, "at": [address, …]}]`: the names imported weakly and the words that hold their addresses |
 | `needs` | what the engine must have beyond the core, threads and SIMD, each a word below |
 
@@ -127,8 +176,8 @@ and found without okbc:
 
 The digest is of the whole `.oke`; of an image within an `.okb`, of that image. Of an image that was translated together
 with libraries it is the SHA-256 of the image's digest followed by the digests of the libraries, 32 bytes each, in the
-order they were given in. The module is that made without features and without flags. `okbc --key <image>` prints the
-name, and `okbc_key` gives it.
+order they were given in. The module is that made without features and without flags but `--partial`, which changes
+nothing of an image that is translated whole. `okbc --key <image>` prints the name, and `okbc_key` gives it.
 
 The number is raised by each change of okbc after which an image comes out as other bytes; a case of okbc's holds the two
 together. Modules of every number of this format run. A runner takes the highest it finds and may ask for one at least.

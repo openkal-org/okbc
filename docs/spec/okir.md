@@ -15,7 +15,8 @@ reads it, and it changes without notice. It is stated here because every back en
 
 There are no flags. A register is a variable while a decoder writes it (`get`, `set`) and a value after; a write of 32
 bits is an `i32`, widened where 64 are read. A comparison is made where its answer is used. What a task keeps besides
-its memory is numbered words (`slot.get`, `slot.set`); word 0 is the thread's.
+its memory is numbered words (`slot.get`, `slot.set`); word 0 is the thread's, and from word 15 on are the addresses of
+what the thread has of each image's variables, 0 where that was not asked for yet.
 
 A constant may be none (`extra` 1): what a register holds that nothing was written to. Any bits will do for it: a store
 of it is left out, and an edge does not write it.
@@ -38,6 +39,7 @@ of it is left out, and an edge does not write it.
 | | |
 |---|---|
 | `const` | the bits given; of an `i32`, the lower half |
+| `place` `i64 n` | *n* past where the image is placed: an address of an image that says where it lies only once it runs |
 | `add` `sub` `mul` `div.s` `div.u` `and` `or` `xor` `shl` `shr.s` `shr.u` `rotr` | two integers of one type |
 | `mul_high.s` `mul_high.u` | the upper half of the product |
 | `clz` `ctz` `byte_swap` `bit_reverse` `popcount` | one integer; `clz` and `ctz` of 0 are the width |
@@ -92,6 +94,7 @@ Vectors are 16 bytes, read in lanes of 1, 2, 4 or 8 bytes.
 | `crc` `(%c, %v)` | the reflected CRC of `%c` by the polynomial given, over the lowest bytes of `%v` |
 | `protect` `leave.to` `resumed` `caught` | see below |
 | `hold` `held` `unwind` | see below |
+| `hear` `(%sp)` | at the head of a loop: where the program is asked for something, the function is called whose address is at the address the instruction names, its stack ending at `%sp` ([module.md](module.md), M-29) |
 
 A block ends with `jump`, `branch %c then, else`, `choose %n edge, …` (the last edge where *n* names none), `give`
 or `trap`.
