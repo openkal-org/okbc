@@ -176,11 +176,22 @@ static void back(void) {
     leave(2);
 }
 
+// 16 bytes changed at once: what holds them for one thread is no other program's to let go of.
+static unsigned __int128 pair = 1;
+static long paired(void) {
+    unsigned __int128 was = 1;
+    const int is_changed = __atomic_compare_exchange_n(&pair, &was, (unsigned __int128)7 << 64 | 5, 0,
+                                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return is_changed * 100 + (long)(pair >> 64) * 10 + (long)pair;
+}
+
 void cases(void) {
     if (copy() == 0) {
         number("child", in);
+        number("child, 16 bytes", paired());
         kal_exit(0);
     }
+    number("parent, 16 bytes", paired());
     number("parent", in);
     deep();
     looped();

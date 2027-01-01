@@ -444,6 +444,8 @@ Code run_of(const Runs& by) {
 
     get(kAddress), wide(static_cast<std::int64_t>(by.copy)), code.byte(0x51);
     code.op({0x04, 0x40});  // the copy begins
+    // Another thread may have held the lock as the memory was copied, and is not here.
+    code.op({0x41, 0, 0x41, 0, 0xfe, 0x17, 2}), code.u(ir::low::lock);  // i32.atomic.store
     get(kX0), set(kBlock);
     load(kBlock, 48), set(kPending);
     get(kBlock), set(kEnd);

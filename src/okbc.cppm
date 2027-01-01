@@ -49,7 +49,7 @@ inline constexpr std::string_view kVersion = "0.1.0";
 
 // Which translation this is: one more with each change after which an image comes out as other
 // bytes. A module says it, and the name a module is kept under ends with it (`key`).
-inline constexpr std::uint32_t kTranslation = 4;
+inline constexpr std::uint32_t kTranslation = 5;
 
 enum class Target : std::uint8_t {
     wasm,  // a module as docs/spec/module.md describes it
