@@ -41,8 +41,9 @@ PIECE(goes_on);
 PIECE(turns);
 PIECE(parts);
 PIECE(passes);
+PIECE(hands);
 PIECE(answers);
-extern const unsigned goes_on_there[];
+extern const unsigned goes_on_there[], hands_there[];
 extern void receives(void);
 
 // Before code that was written anew is run, a processor is asked to forget what it has of it.
@@ -150,6 +151,9 @@ void cases(void) {
     *(long (**)(long))(leaves + (calls_end - calls) - 2) = gone;
     unsigned* const passing = PUT(two + 1000, passes);
     *(long (**)(long))(passing + (passes_end - passes) - 2) = deep;
+    unsigned* const handing = PUT(two + 1500, hands);
+    *(long (**)(long))(handing + (hands_end - hands) - 4) = deep;
+    *(const unsigned**)(handing + (hands_end - hands) - 2) = handing + (hands_there - hands);
     down = (long (*)(long))passing;
     publish(two);
     const long which = ((long (*)(long))copies)(4);
@@ -161,6 +165,8 @@ void cases(void) {
         ((long (*)(long))leaves)(11);
     number("left with", back);
     number("down", deep(DEEP));
+    down = (long (*)(long))handing;
+    number("down with more in hand", deep(DEEP));
 
     // The memory given back, and other code at the same place.
     for (unsigned answer = 41; answer < 44; ++answer) {

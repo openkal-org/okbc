@@ -2,7 +2,7 @@
 // publishes is translated where it is first gone to. Who translates waits beside: a question is a
 // file in the directory ASK, `N.code` and behind it `N.ask`, and the answer another, `N.wasm`.
 //
-//   node drive.mjs PROGRAM NONE ASK [ROOM]     NONE: the module of no code; ROOM: as in opened/
+//   node drive.mjs PROGRAM NONE ASK [ROOM]     NONE: the module of no code; ROOM: as in opened/, and some more
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 const [, , programFile, noneFile, ask, given] = process.argv;
@@ -69,8 +69,7 @@ class Task {
         if (!given) return () => { throw new Error("no room"); };
         return new WebAssembly.Suspending(async (block) => {
             const left = this.room.value;
-            this.room.value = Number(given);
-            ++handed;
+            this.room.value = Number(given) + (++handed * 520) % 8192; // so that it ends in every function
             await undefined; // the stack that asked is set aside first
             await this.go(block);
             this.room.value = left;

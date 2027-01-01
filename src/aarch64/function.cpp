@@ -375,7 +375,7 @@ void Lifter::discover() {
 
 namespace {
 constexpr unsigned kFlagsHanded = 32;  // the bit of `Registers`
-constexpr std::int64_t kHanded = 768, kVectorsHanded = 256;
+constexpr std::int64_t kHanded = ir::handed_below, kVectorsHanded = 256;
 }  // namespace
 
 void Lifter::find_across() {

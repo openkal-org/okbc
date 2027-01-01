@@ -108,6 +108,39 @@ parts_end:
 9:  .quad 0                         // the function
 passes_end:
 
+    piece hands                     // the same by way of a place whose address the program put there,
+    stp x29, x30, [sp, #-32]!       // which takes vectors that no call hands over
+    mov x29, sp
+    dup v9.2d, x0
+    dup v20.2d, x0
+    dup v31.2d, x0
+    mov x0, #-1
+    ldr x16, 8f
+    br x16
+    brk #1
+    .global hands_there
+hands_there:
+    umov x0, v9.d[0]
+    add v20.2d, v20.2d, v31.2d      // three times the levels: more than that is left of it
+    add v20.2d, v20.2d, v9.2d
+    addp d20, v20.2d
+    str d20, [sp, #16]
+    add x1, x0, x0, lsl #1
+    lsl x1, x1, #1
+    str x1, [sp, #24]
+    ldr x16, 9f
+    blr x16
+    ldp x1, x2, [sp, #16]
+    sub x1, x1, x2
+    add x0, x0, x1
+    add x0, x0, #1
+    ldp x29, x30, [sp], #32
+    ret
+    .p2align 3
+9:  .quad 0                         // the function
+8:  .quad 0                         // the place
+hands_end:
+
     piece answers                   // what the program puts there
     mov w0, #0
     ret
