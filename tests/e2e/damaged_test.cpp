@@ -132,33 +132,63 @@ void hold(std::string_view what, const Bytes& whole, std::uint64_t beginnings, c
         if (read_to != end)
             std::from_chars(read_to + 1, end, past);
     }
-    // A reading that does not end says which it was, and ends the test.
+    // Several are read at a time, each by itself, on threads that are waited for only while they
+    // go on: one whose reading does not end is left, and the case says which it was.
     using Clock = std::chrono::steady_clock;
-    std::atomic<std::uint64_t> reading{first};
-    std::atomic<Clock::time_point> since{Clock::now()};
-    const std::jthread watch{[&](std::stop_token stop) {
-        while (!stop.stop_requested()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds{200});
-            if (Clock::now() - since.load() > std::chrono::seconds{30}) {
-                std::println(std::cerr, "{}, beginning {}: the reading does not end", what,
-                             reading.load());
-                std::abort();
+    struct Reader {
+        std::uint64_t beginning{0};
+        std::optional<Clock::time_point> since;  // nothing: it reads none
+    };
+    struct Reading {
+        std::mutex held;
+        std::condition_variable_any changed;
+        std::uint64_t next{0};
+        std::size_t left{0};  // the threads that go on
+        std::vector<Reader> readers;
+        std::map<std::uint64_t, std::string> wrong;  // by the beginning
+    };
+    constexpr std::size_t kMostReaders = 4;
+    const auto reading = std::make_shared<Reading>();
+    reading->next = first;
+    reading->left = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, kMostReaders);
+    reading->readers.resize(reading->left);
+    for (std::size_t i = 0; i < reading->readers.size(); ++i)
+        std::thread{[reading, i, past, places, &whole, read] {
+            std::unique_lock lock{reading->held};
+            while (reading->next < past && reading->wrong.empty()) {
+                const auto beginning = reading->next++;
+                const auto since = Clock::now();
+                reading->readers[i] = {beginning, since};
+                lock.unlock();
+                std::string why;
+                try {
+                    why = read(damaged(whole, places, beginning));
+                } catch (const std::exception& thrown) {
+                    why = std::format("an exception: {}", thrown.what());
+                }
+                if (why.empty() && Clock::now() - since >= std::chrono::seconds{10})
+                    why = "it took too long";
+                lock.lock();
+                reading->readers[i].since.reset();
+                if (!why.empty())
+                    reading->wrong.emplace(beginning, std::move(why));
             }
+            --reading->left;
+            reading->changed.notify_all();
+        }}.detach();
+    std::unique_lock lock{reading->held};
+    while (reading->left && !reading->changed.wait_for(lock, std::chrono::milliseconds{200},
+                                                       [&] { return reading->left == 0; })) {
+        const auto stuck = std::ranges::find_if(reading->readers, [](const Reader& each) {
+            return each.since && Clock::now() - *each.since > std::chrono::seconds{30};
+        });
+        if (stuck != reading->readers.end()) {
+            reading->wrong.emplace(stuck->beginning, "the reading does not end");
+            break;
         }
-    }};
-    for (auto beginning = first; beginning < past; ++beginning) {
-        const auto file = damaged(whole, places, beginning);
-        reading = beginning, since = Clock::now();
-        std::string why;
-        try {
-            why = read(file);
-        } catch (const std::exception& thrown) {
-            why = std::format("an exception: {}", thrown.what());
-        }
-        expect(fatal(why.empty())) << what << ", beginning " << beginning << ": " << why;
-        expect(fatal(Clock::now() - since.load() < std::chrono::seconds{10}))
-            << what << ", beginning " << beginning << " took too long";
     }
+    for (const auto& [beginning, why] : reading->wrong)
+        expect(fatal(false)) << what << ", beginning " << beginning << ": " << why;
 }
 
 struct Images {
@@ -169,6 +199,8 @@ struct Images {
     // A library with thread-local variables, the C library that has what keeps them, the image of
     // the one library over the other, and the image of a program over both.
     Bytes kept, threaded, kept_made, apart_made;
+    // A program linked statically to lie at one address, and its image.
+    Bytes at_one, at_one_made;
 };
 
 std::expected<Images, std::string> build() {
@@ -225,7 +257,8 @@ std::expected<Images, std::string> build() {
                      std::vector{file("front", "libc.c"), file("front", "threads_names.c")}},
           std::tuple{"libokrt_threads.okso", "libokrt.okso",
                      std::vector{file("front", "okrt.c"), file("front", "threads.c"),
-                                 file("program", "note.s")}},
+                                 file("front", "statics_library.c"),
+                                 "-Wa,-I" + (data / "jumps").string(), file("program", "note.s")}},
           std::tuple{"libkept.so", "libkept.so", std::vector{file("front", "kept.c")}}}) {
         std::vector<std::string> argv{"-fPIC",
                                       "-shared",
@@ -245,7 +278,13 @@ std::expected<Images, std::string> build() {
                                    "libc_threads.so"});
         made.status != 0)
         return std::unexpected("apart: " + made.err);
-    Images out{read("own.oke"), read("program"), read("libokrt.okso"), {}, {}, {}, {}, {}};
+    if (const auto made =
+            compile("aarch64-linux-musl", {"-fno-pie", "-static", "-DFIXED", "-Wl,--eh-frame-hdr",
+                                           "-o", "at_one", file("front", "statics.c")});
+        made.status != 0)
+        return std::unexpected("at one address: " + made.err);
+    Images out;
+    out.own = read("own.oke"), out.program = read("program"), out.library = read("libokrt.okso");
     const auto made = okbc::front::make(
         {.program = out.program, .needed = {out.library}, .names = {"libokrt.okso"}});
     if (!made)
@@ -270,11 +309,21 @@ std::expected<Images, std::string> build() {
              .needed = {{"libokrt.okso", out.threaded}, {"libkept.so", out.kept_made}}});
         !whole)
         return std::unexpected("apart, translated: " + whole.error().what);
+    out.at_one = read("at_one");
+    const auto at_one = okbc::front::make(
+        {.program = out.at_one, .needed = {out.threaded}, .names = {"libokrt.okso"}});
+    if (!at_one)
+        return std::unexpected("the front end, at one address: " + at_one.error().what);
+    out.at_one_made = at_one->bytes;
+    if (const auto whole =
+            okbc::translate({.image = out.at_one_made, .needed = {{"libokrt.okso", out.threaded}}});
+        !whole)
+        return std::unexpected("at one address, translated: " + whole.error().what);
     return out;
 }
 
 void damaged_images_are_read_or_refused() {
-    const auto built = build();
+    static const auto built = build();  // read by a thread that may be left
     expect(fatal(built.has_value())) << (built ? "" : built.error());
     const auto& images = *built;
     hold("an image", images.own, 1500,
@@ -303,6 +352,14 @@ void damaged_images_are_read_or_refused() {
         return translated(
             okbc::translate({.image = images.apart_made,
                              .needed = {{"libokrt.okso", images.threaded}, {"libkept.so", file}}}));
+    });
+    hold("a program at one address", images.at_one, 1500, [&](const Bytes& file) {
+        return front_made(okbc::front::make(
+            {.program = file, .needed = {images.threaded}, .names = {"libokrt.okso"}}));
+    });
+    hold("its image", images.at_one_made, 1500, [&](const Bytes& file) {
+        return translated(
+            okbc::translate({.image = file, .needed = {{"libokrt.okso", images.threaded}}}));
     });
 }
 

@@ -5,6 +5,17 @@ import std;
 
 namespace okbc::front {
 
+// What branches where a condition holds, for `Code::branches`; and where it does not go on.
+constexpr std::uint32_t kEqual = 0x54000000, kNotEqual = 0x54000001, kHigherOrSame = 0x54000002;
+constexpr std::uint32_t not_zero(unsigned reg, bool wide) {
+    return (wide ? 0xb5000000 : 0x35000000) | reg;
+}
+constexpr std::uint32_t is_zero(unsigned reg, bool wide) {
+    return (wide ? 0xb4000000 : 0x34000000) | reg;
+}
+constexpr std::uint32_t kStop = 0xd4200000;  // brk
+constexpr std::uint32_t kReturn = 0xd65f03c0;
+
 // Instructions written one after another, at the address of the next.
 struct Code {
     std::uint64_t at{0};
@@ -39,13 +50,34 @@ struct Code {
     void branch(std::uint64_t target) {
         word(0x14000000 | static_cast<std::uint32_t>((target - at) >> 2 & 0x3ffffff));
     }
+    // The word that was written at an address.
+    std::uint32_t& written(std::uint64_t address) {
+        return words[words.size() - (at - address) / 4];
+    }
+    void call(std::uint64_t target) {
+        word(0x94000000 | static_cast<std::uint32_t>((target - at) >> 2 & 0x3ffffff));
+    }
     void call_register(unsigned which) {
         word(0xd63f0000 | which << 5);
+    }
+    // A number of 32 bits, in two instructions whatever it is.
+    void constant(unsigned to, std::uint64_t value) {
+        word(0xd2800000 | static_cast<std::uint32_t>(value & 0xffff) << 5 | to);
+        word(0xf2a00000 | static_cast<std::uint32_t>(value >> 16 & 0xffff) << 5 | to);
+    }
+    // An instruction that branches where its condition holds, its way not known yet; and where it
+    // goes.
+    std::size_t branches(std::uint32_t operation) {
+        word(operation);
+        return words.size() - 1;
+    }
+    void arrives(std::size_t from) {
+        words[from] |= static_cast<std::uint32_t>(words.size() - from) << 5;
     }
     // Filled with what stops, to the number of words a piece takes.
     void fill(std::size_t count) {
         while (words.size() < count)
-            word(0xd4200000);  // brk
+            word(kStop);
     }
 };
 

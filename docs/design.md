@@ -53,7 +53,8 @@ written over and gone at the end; the interface says the same by `progress` of i
 A program of Linux linked with musl is made into an image without being compiled again (`--to oke --with libokrt.okso`).
 What it has stays where it is; written anew after it are the program headers, the note of the format, the search table
 of its functions, its dynamic names, relocations and dynamic section, the front end's code, and the words that code
-writes. It needs `libokrt`, openkal's C library as a shared library, in musl's place.
+writes. What begins as zeros is in its memory alone, not in the image's file. It needs `libokrt`, openkal's C library
+as a shared library, in musl's place.
 
 A program built without tables of its frames records few of its functions. They are found by descent: what the data
 points to, where direct calls and branches out of a function go, and the addresses of code its instructions make, but
@@ -118,7 +119,47 @@ half of Python's time: its calls, attributes, strings, errors and lists are 2.6 
 A linker moves an instruction out of line to go round an erratum of a processor (843419, 835769): a branch to the
 instruction and a branch back. It is read where it was.
 
-What this front end does not give: signals are those of openkal, which has none.
+### A program linked statically
+
+A program linked statically holds its C library, and that library knows nothing beneath it but Linux. It is made into an
+image over `libokrt` all the same: what the program calls stays its own, and what that asks of Linux goes to `libokrt`.
+
+- It is begun as Linux begins a program. The front end's way in lays the arguments, the environment and what Linux tells
+  a program of itself (its headers, its entry, the size of a page, 16 random bytes) on the stack, and goes to `_start`.
+  The program's library relocates itself as it begins; a loader has done so, and the dynamic section it reads says that
+  there is nothing to relocate.
+- The thread pointer is the program's. The register of a processor belongs to the system there, so the front end's
+  functions keep the pointer in the thread's area, and each instruction that reads or sets it goes by them. A translation
+  has a word of the task for the register, and reads the instructions as they were.
+- A thread is one of `libokrt`. musl makes one by `clone`, in one function, which leaves on the new stack what the thread
+  is to call. The front end knows the function by that form; the thread takes its function from the stack, says its
+  number, for which the caller waits, and goes to that stack. Where it ends it goes back to the stack of `libokrt`, gives
+  up the other if it was asked to while it stood on it, and clears the word that musl waits for.
+- A `clone` that shares the memory while its caller waits is a copy of the process, as `fork` makes one: `vfork` and
+  `posix_spawn` are content with it. The copy stays on the stack it has, for the one it is given may be too small: a
+  system call takes the kernel's stack on Linux, and the caller's here.
+- The process may be copied beneath any system call, by a handler of a signal too, and the instruction keeps every
+  register but x0, where a call keeps a few. What the code behind it reads of the others is kept in the memory, where a
+  copy finds it ([A copy of the program](#a-copy-of-the-program)).
+
+Most programs that are published so were linked to lie at one address. Their code and data hold addresses that nothing
+marks, so they cannot lie elsewhere. Their headers are written anew with addresses counted from the lowest, and the
+image's note says where it has to lie. A translation has the choice of the place and takes that one. A loader has not:
+there the image says that it cannot run, and ends with 126. Which words are addresses of functions has to be told from
+their values, and the last letters of a name often read as an address of the code: one is taken for a function's where
+none of the functions that are known goes on into what it names.
+
+| Linked statically | |
+|---|---|
+| Alpine's busybox and apk (C, anywhere) | 7,907 and 20,327 functions, 9.1 and 17.3 MB of module |
+| fd, ripgrep, bat, sd, just, uutils, as their projects publish them (Rust, at one address) | 7,251 to 13,125 functions, 11.5 to 31.1 MB of module |
+
+Nothing in them is left untranslated. Over `libokrt` 1.0.5 they print what they print natively, ripgrep and fd with many
+threads, but for just, which asks for a handler of SIGQUIT and ends. A C++ program with exceptions, which hold their own
+unwinder then, and with threads does so too.
+
+A program linked statically with another C library is refused, for it begins threads in a way of its own: glibc's, and
+the run-time library of Go.
 
 ## A library that is opened
 
@@ -535,7 +576,9 @@ Two changes are not made:
 
 ## Limits
 
-A shell's `wait` for a job in the background does not return: openkal has no signals.
+Signals are what the C library under the program makes of openkal: a program hears what it is asked for, its children's
+ends and its own alarms. A signal to another thread does not end what that thread waits in, and so neither does
+`pthread_cancel`.
 
 A program that writes machine code as it runs is not translated: the code is not there to be read. Neither is an image
 that does not keep what [spec/images.md](spec/images.md) asks for. Instructions of SVE, SME and MTE trap.

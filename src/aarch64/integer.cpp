@@ -42,6 +42,8 @@ Flow flow_of(std::uint32_t word, std::uint64_t address) {
     const auto relative = [&](std::int64_t offset) {
         return address + static_cast<std::uint64_t>(offset * 4);
     };
+    if (word == kCallsNext)
+        return {};
     if ((word & 0x7c000000) == 0x14000000)
         return {bit(word, 31) ? Flow::call : Flow::jump,
                 relative(sign_extend(word & 0x3ffffff, 26))};
@@ -736,7 +738,11 @@ bool Lifter::system(std::uint32_t word) {
         return true;
     }
     if (word == 0xd503427f || word == 0xd503447f || word == 0xd503467f)
-        return true;           // SMSTOP: nothing of SME is on
+        return true;  // SMSTOP: nothing of SME is on
+    // DIT asks that the time of an instruction not depend on its data, and SSBS that no load be
+    // tried ahead of a store: an engine promises neither, and they read as not set.
+    if ((word & 0xfffff0ff) == 0xd503405f || (word & 0xfffff0ff) == 0xd503403f)
+        return true;
     if (word == 0xd500401f) {  // CFINV
         build_.set(kNzcv, two(Op::bit_xor, four_bits(flags_), i32(2)));
         flags_ = {Flags::packed};
@@ -767,6 +773,13 @@ bool Lifter::system(std::uint32_t word) {
                 flags_ = {Flags::packed};
                 return true;
             }
+        case 0xd53b42a0:  // DIT
+        case 0xd53b42c0:  // SSBS
+            set(rt, i64(0));
+            return true;
+        case 0xd51b42a0:
+        case 0xd51b42c0:
+            return true;
         case 0xd53b4400:
         case 0xd53b4420:
             set(rt, i64(0));

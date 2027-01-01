@@ -50,7 +50,6 @@ const kal = {
         else process.stdout.write(bytes);
         return length;
     },
-    kal_space_start: () => { throw new Error("a copy was begun"); },
     kal_exit: (status) => { process.stdout.write("exit " + Number(BigInt.asIntN(32, status)) + "\n"); process.exit(0); },
 };
 const stack = BigInt(pages * 65536 - 16);
@@ -66,9 +65,24 @@ Object.assign(kal, {
     kal_free: (at, size, align) => { process.stdout.write(`freed ${size}\n`); return 0n; },
     kal_time_monotonic: () => (time += 100n),
 });
-// A second task: an instance over the same memory, run to its end where it is started.
-let current = 1n;
+// A second task: an instance over the same memory, run to its end where it is started. A copy of the
+// program: one over the memory as it is, which is put back when the copy has ended.
+const ended = Symbol("ended");
+const runs = (what) => { try { what(); } catch (error) { if (error !== ended) throw error; } };
+let current = 1n, copying = false;
+const exits = kal.kal_exit;
 Object.assign(kal, {
+    kal_exit: (status) => { if (copying) throw ended; exits(status); },
+    kal_space_start: (entry, argument, top, out) => {
+        const left = new Uint8Array(memory.buffer).slice();
+        const other = new WebAssembly.Instance(compiled, { kal, okbc: { ...okbc, main: main(1), started: new WebAssembly.Global({ value: "i32" }, 1),
+            room: new WebAssembly.Global({ value: "i32", mutable: true }, 0x7fffffff) } }).exports;
+        copying = true;
+        runs(() => other["okbc.enter"](entry, argument, 0n, top, exports["okbc.thread"].value));
+        copying = false;
+        new Uint8Array(memory.buffer).set(left);
+        return 0n;
+    },
     kal_task_current: () => current,
     kal_task_start: (entry, argument, out) => {
         const other = new WebAssembly.Instance(compiled, { kal, okbc: { ...okbc, main: main(0), started: new WebAssembly.Global({ value: "i32" }, 1),
@@ -82,6 +96,14 @@ Object.assign(kal, {
     kal_task_join: () => 0n,
 });
 const { exports } = new WebAssembly.Instance(compiled, { okbc, kal });
+// The image's header says where the program headers lie from its base, and a loaded one holds them.
+{
+    const all = new DataView(memory.buffer), base = exports["okbc.base"].value;
+    const word = (at) => Number(all.getBigUint64(base + at, true)), at = word(32);
+    const held = Array.from({ length: all.getUint16(base + 56, true) }, (_, k) => at + 56 * k)
+        .some((each) => all.getUint32(base + each, true) === 1 && at >= word(each + 16) && at < word(each + 16) + word(each + 32));
+    if (!held) throw new Error("the program headers are not where the image says");
+}
 // As a loader: the initialisers the dynamic section names, then the entry.
 const view = new DataView(memory.buffer), base = BigInt(exports["okbc.base"].value);
 const at32 = (offset) => view.getBigUint64(Number(base + offset), true);
@@ -222,7 +244,7 @@ std::string refused_of(const std::vector<std::byte>& image) {
         image.data(), image.size(), nullptr,
         [](const char* name, void*) -> int {
             const std::string_view it{name};
-            constexpr std::array<std::string_view, 23> exported{"okrt_main",
+            constexpr std::array<std::string_view, 27> exported{"okrt_main",
                                                                 "write",
                                                                 "__errno_location",
                                                                 "exit",
@@ -234,6 +256,10 @@ std::string refused_of(const std::vector<std::byte>& image) {
                                                                 "pthread_setspecific",
                                                                 "syscall",
                                                                 "getppid",
+                                                                "pthread_create",
+                                                                "pthread_detach",
+                                                                "pthread_exit",
+                                                                "getauxval",
                                                                 "on_asked",
                                                                 "run_apart",
                                                                 "now",
@@ -365,6 +391,40 @@ std::expected<std::string, std::string> run_over_in(const std::filesystem::path&
     return run_in(there, image->bytes, c_library, others);
 }
 
+// A program linked statically, anywhere or at one address, over the test's C library: what it is as
+// an image, and the library.
+std::expected<Made, std::string> static_in(const std::filesystem::path& there, bool at_one,
+                                           std::string_view name = "statics",
+                                           std::vector<std::string> flags = {}) {
+    const auto library = compiled_in(there, "gnu",
+                                     {"-fPIC", "-shared", "-funwind-tables", "-Wl,--eh-frame-hdr",
+                                      "-Wl,-soname,libokrt.okso", "-Wa,-I" + source("../jumps"),
+                                      "-o", "libokrt.okso", source("okrt.c"), source("threads.c"),
+                                      source("statics_library.c"), source("../program/note.s")});
+    if (library.status != 0)
+        return std::unexpected("clang: " + library.err);
+    std::vector<std::string> link{"-fno-unwind-tables",
+                                  "-fno-asynchronous-unwind-tables",
+                                  "-Wl,--eh-frame-hdr",
+                                  "-Wl,-s",
+                                  "-o",
+                                  "static",
+                                  source(std::format("{}.c", name))};
+    if (at_one)
+        link.append_range(std::array{"-fno-pie", "-static", "-DFIXED"});
+    else
+        link.append_range(std::array{"-fPIE", "-static-pie"});
+    link.append_range(flags);
+    if (const auto made = compiled_in(there, "gnu", std::move(link)); made.status != 0)
+        return std::unexpected("clang: " + made.err);
+    Made out{bytes_of(there / "static"), bytes_of(there / "libokrt.okso"), {}};
+    auto image = image_of(out.program, out.library);
+    if (!image)
+        return std::unexpected(image.error());
+    out.image = std::move(*image);
+    return out;
+}
+
 // The ways to a variable of a thread that the front end does not take, each built from a source
 // written here, and what the reason says of it.
 struct Refused {
@@ -434,28 +494,6 @@ E2E Front__AProgramOfLinux{"Front.AProgramOfLinux", tag{"front"}, [] {
                                            << (made ? "" : made.error());
                                        const auto* image = &made->image;
                                        expect(image->missing == std::vector<std::string>{"capget"});
-
-                                       // The program headers lie in memory where the file's header
-                                       // says they lie in the file (M-2): a runner reads them
-                                       // there.
-                                       const auto number = [&](std::size_t at, int count) {
-                                           std::uint64_t out = 0;
-                                           for (int i = count - 1; i >= 0; --i)
-                                               out = out << 8 |
-                                                     std::to_integer<std::uint8_t>(
-                                                         image->bytes[at +
-                                                                      static_cast<std::size_t>(i)]);
-                                           return out;
-                                       };
-                                       const auto headers = number(32, 8);
-                                       bool lie = false;
-                                       for (std::uint64_t i = 0; i < number(56, 2); ++i) {
-                                           const auto at = headers + 56 * i;
-                                           if (number(at, 4) == 1 && headers >= number(at + 8, 8) &&
-                                               headers < number(at + 8, 8) + number(at + 32, 8))
-                                               lie = number(at + 8, 8) == number(at + 16, 8);
-                                       }
-                                       expect(lie);
 
                                        const auto ran = run_in(there, image->bytes, made->library);
                                        expect(fatal(ran.has_value())) << (ran ? "" : ran.error());
@@ -527,6 +565,82 @@ E2E Front__AProgramOfLinux{"Front.AProgramOfLinux", tag{"front"}, [] {
                                                       "computes 42\ntold 2\ntold 3\nholds 9\n"
                                                       "left by 5\na copy 7\ntold 4\nexit 7\n")
                                            << *ran;
+                                   };
+                               "one linked statically has its C library within"_test
+                                   [clang_compiler][lld][node] = [] {
+                                       for (const bool at_one : {false, true}) {
+                                           const auto there = temp_dir();
+                                           const auto made = static_in(there, at_one);
+                                           expect(fatal(made.has_value()))
+                                               << at_one << (made ? "" : made.error());
+                                           const auto ran =
+                                               run_in(there, made->image.bytes, made->library);
+                                           expect(fatal(ran.has_value()))
+                                               << at_one << (ran ? "" : ran.error());
+                                           // The copy's registers, those of who it is a copy of,
+                                           // and the thread, which gives up its own stack.
+                                           expect(
+                                               *ran ==
+                                               std::
+                                                   format("arguments 3\nabK=V\neven 1\npage 4096\n"
+                                                          "told 1\nits own 61\nby a table 63\n{}"
+                                                          "kept in the copy 0\nkept 0\nin a copy\n"
+                                                          "in a copy with a stack\na process 1\n"
+                                                          "given up\na thread ends\nfreed 48\n"
+                                                          "a thread 1\nits variables 351\nstill 6\n"
+                                                          "exit 7\n",
+                                                          at_one ? "misread 21\n" : ""))
+                                               << at_one << *ran;
+                                       }
+                                   };
+                               "and what begins as zeros is in its memory, not in its file"_test
+                                   [clang_compiler][lld][node] = [] {
+                                       for (const bool at_one : {false, true}) {
+                                           const auto there = temp_dir();
+                                           const auto made = static_in(there, at_one, "statics",
+                                                                       {"-DZEROS=(64 << 20)"});
+                                           expect(fatal(made.has_value()))
+                                               << at_one << (made ? "" : made.error());
+                                           expect(made->image.bytes.size() < 1u << 20)
+                                               << at_one << made->image.bytes.size();
+                                           const auto ran =
+                                               run_in(there, made->image.bytes, made->library);
+                                           expect(fatal(ran.has_value()))
+                                               << at_one << (ran ? "" : ran.error());
+                                           expect(ran->contains("zeros 1\n")) << at_one << *ran;
+                                       }
+                                   };
+                               "and one that is not as musl has it is refused, and said"_test
+                                   [clang_compiler][lld] = [] {
+                                       const auto there = temp_dir();
+                                       for (const auto& [text, flags, said] :
+                                            {std::tuple{"_Noreturn void _start(void) { register "
+                                                        "long which __asm__(\"x8\") = 435; "
+                                                        "__asm__ volatile(\"svc 0\" : : "
+                                                        "\"r\"(which)); __builtin_trap(); }",
+                                                        std::array{"-static", "-fno-pie"},
+                                                        "as the C library musl does not"},
+                                             std::tuple{"int main(void) { return 0; } "
+                                                        "__attribute__((used)) int begins(void) "
+                                                        "{ return main(); }",
+                                                        std::array{"-Wl,-e,begins",
+                                                                   "-Wl,--dynamic-linker=/lib/ld"},
+                                                        "is linked with libraries"}}) {
+                                           std::ofstream{there / "other.c"} << text;
+                                           const auto built =
+                                               compiled_in(there, "gnu",
+                                                           {"-no-pie", flags[0], flags[1], "-o",
+                                                            "other", "other.c",
+                                                            "-Wl,--export-dynamic"});
+                                           expect(fatal(built.status == 0)) << built.err;
+                                           const auto made = okbc::front::make(
+                                               {.program = bytes_of(there / "other"),
+                                                .needed = {},
+                                                .names = {}});
+                                           expect(!made.has_value() &&
+                                                  made.error().what.contains(said))
+                                               << said << (made ? "made" : made.error().what);
+                                       }
                                    };
                                "what it cannot have of it is refused, and said"_test
                                    [clang_compiler][lld] = [] {
@@ -609,6 +723,31 @@ E2E Front__AProgramOfLinux{"Front.AProgramOfLinux", tag{"front"}, [] {
                                        const auto ran = run_in(there, image->bytes, made->library);
                                        expect(fatal(ran.has_value())) << (ran ? "" : ran.error());
                                        expect(*ran == std::format("{}exit 7\n", kPrinted)) << *ran;
+                                   };
+                               "and so does that of one linked statically"_test
+                                   [clang_compiler][lld][aarch64_machine][okrun] = [] {
+                                       for (const bool at_one : {false, true}) {
+                                           const auto there = temp_dir();
+                                           const auto made = static_in(there, at_one);
+                                           expect(fatal(made.has_value()))
+                                               << (made ? "" : made.error());
+                                           const auto& bytes = made->image.bytes;
+                                           std::ofstream{there / "static.oke", std::ios::binary}
+                                               .write(reinterpret_cast<const char*>(bytes.data()),
+                                                      static_cast<std::streamsize>(bytes.size()));
+                                           const auto ran =
+                                               e2e::run({.argv = {"okrun", "static.oke"},
+                                                         .cwd = there,
+                                                         .timeout = std::chrono::minutes{2}});
+                                           // One that holds at one address says so, and ends.
+                                           expect(ran.status == (at_one ? 126 : 7))
+                                               << ran.status << ran.out << ran.err;
+                                           expect((ran.out + ran.err)
+                                                      .contains(at_one
+                                                                    ? "holds only at the address"
+                                                                    : "its variables 351\nstill 6"))
+                                               << ran.out << ran.err;
+                                       }
                                    };
                                "the image runs by itself under okrun, and prints the same"_test
                                    [clang_compiler][lld][aarch64_machine][okrun] = [] {

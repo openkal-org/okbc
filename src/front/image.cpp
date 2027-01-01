@@ -9,6 +9,9 @@
 // program's `_start`, as Linux would, with a stack that holds none.
 // `__libc_start_main`, which `_start` calls, takes them back, calls `main` and ends the program
 // with what it gives.
+//
+// A program linked statically has its `__libc_start_main` within, and its C library: it is begun as
+// Linux begins it (statics.cppm).
 module okbc.front;
 
 import std;
@@ -18,42 +21,25 @@ import okbc.aarch64;
 import :code;
 import :file;
 import :system;
+import :fixed;
+import :statics;
 
 namespace okbc::front {
 
 namespace {
 
 constexpr std::uint64_t kAlign = 65536;
-constexpr std::uint32_t kNull = 0, kDynamic = 2, kInterp = 3, kNote = 4, kPhdr = 6,
-                        kFrameSearch = 0x6474e550;
-constexpr std::uint32_t kRead = 4, kWrite = 2, kExecute = 1;
-constexpr std::int64_t kNeeded = 1, kHash = 4, kStrtab = 5, kSymtab = 6, kRela = 7, kRelaSize = 8,
-                       kRelaEntrySize = 9, kStrSize = 10, kSharedName = 14, kVersym = 0x6ffffff0;
 constexpr std::int64_t kVersionDefined = 0x6ffffffc, kVersionNeeded = 0x6ffffffe;  // and + 1
 constexpr std::int64_t kGnuHash = 0x6ffffef5;
 constexpr std::int64_t kDescriptorStub = 0x6ffffef6, kDescriptorWord = 0x6ffffef7;
+constexpr std::int64_t kShortRelaSize = 35;  // DT_RELRSZ
+// DT_INIT and DT_FINI, and the arrays of functions: what a loader runs before and after a program.
+constexpr std::array<std::int64_t, 8> kBeforeAndAfter{12, 13, 25, 26, 27, 28, 32, 33};
 constexpr std::uint32_t kGlobDat = 1025, kJumpSlot = 1026, kRelative = 1027;
-constexpr std::uint32_t kHeaderSize = 56, kSectionSize = 64, kSymbolSize = 24;
 constexpr std::uint32_t kNoSuchCall = 38;  // ENOSYS
 
 std::unexpected<Problem> wrong(std::string what) {
     return std::unexpected(Problem{std::move(what)});
-}
-
-Segment segment_at(const File& file, std::uint64_t at) {
-    return {static_cast<std::uint32_t>(file.get(at, 4)),
-            static_cast<std::uint32_t>(file.get(at + 4, 4)),
-            file.get(at + 8, 8),
-            file.get(at + 16, 8),
-            file.get(at + 32, 8),
-            file.get(at + 40, 8),
-            file.get(at + 48, 8)};
-}
-void put_segment(File& file, std::uint64_t at, const Segment& segment) {
-    file.put(at, segment.type, 4), file.put(at + 4, segment.flags, 4),
-        file.put(at + 8, segment.offset, 8), file.put(at + 16, segment.address, 8),
-        file.put(at + 24, segment.address, 8), file.put(at + 32, segment.file_size, 8),
-        file.put(at + 40, segment.size, 8), file.put(at + 48, segment.align, 8);
 }
 
 // The instructions of each piece, and how many words each takes, which is fixed so that addresses
@@ -132,8 +118,8 @@ void missing(Code& code, std::uint64_t errno_location) {
 }
 
 // The note of what stands for the system: its head, its owner's name, eight addresses, whether the
-// thread pointer is the image's own, and one address more.
-constexpr std::uint64_t kSystemNote = 12 + 8 + 10 * 8;
+// thread pointer is the image's own, one address more, and where the image has to lie.
+constexpr std::uint64_t kSystemNote = 12 + 8 + 11 * 8;
 
 // The name under which a library has what musl has under two, `name` being the second of them.
 std::string_view first_name(std::string_view name) {
@@ -213,8 +199,12 @@ std::expected<void, Problem> exports_of(std::span<const std::byte> library,
 std::expected<Image, Problem> make(const Request& request) {
     File file{{request.program.begin(), request.program.end()}};
     if (!file.holds(0, 64) || file.get(0, 4) != 0x464c457f || file.get(4, 1) != 2 ||
-        file.get(5, 1) != 1 || file.get(16, 2) != 3 || file.get(18, 2) != 183)
-        return wrong("not a position-independent ELF program of aarch64");
+        file.get(5, 1) != 1 || (file.get(16, 2) != 3 && file.get(16, 2) != 2) ||
+        file.get(18, 2) != 183)
+        return wrong("not an ELF program of aarch64");
+    const auto lies = count_from_lowest(file);
+    if (!lies)
+        return wrong(lies.error());
     std::map<std::string, Offered> exported;
     for (const auto library : request.needed)
         if (const auto done = exports_of(library, exported); !done)
@@ -232,6 +222,10 @@ std::expected<Image, Problem> make(const Request& request) {
     std::vector<Segment> segments;
     for (std::uint32_t i = 0; i < header_count; ++i)
         segments.push_back(segment_at(file, headers_at + std::uint64_t{i} * kHeaderSize));
+    if (!std::ranges::all_of(segments, [](const Segment& each) {
+            return each.type != kLoad || within_reach(each);
+        }))
+        return wrong("a loadable segment of it lies beyond 2 GiB");
     const auto offset_of = [&](std::uint64_t address) -> std::optional<std::uint64_t> {
         for (const auto& each : segments)
             if (each.type == kLoad && address >= each.address &&
@@ -268,6 +262,9 @@ std::expected<Image, Problem> make(const Request& request) {
     for (std::uint64_t i = 0; i < section_count; ++i)
         if (const auto header = sections_at + i * kSectionSize; file.get(header + 4, 4) == 11)
             symbol_count = file.get(header + 32, 8) / kSymbolSize;  // SHT_DYNSYM
+    if (!symbol_count && entry_at.contains(kHash))  // or as its table of hashed names does
+        if (const auto at = offset_of(value_of(kHash)))
+            symbol_count = file.get(*at + 4, 4);
     if (!symbol_count || !file.holds(*symbols_at, symbol_count * kSymbolSize))
         return wrong("the number of its dynamic names is not recorded");
     std::vector<Symbol> symbols;
@@ -325,14 +322,15 @@ std::expected<Image, Problem> make(const Request& request) {
     // A library starts nothing: it has no way in to stand before. It says its name, or has neither
     // an entry nor a loader that it asks for.
     const auto start_name = std::string_view{"__libc_start_main"};
+    const bool is_started = std::ranges::any_of(symbols, [&](const Symbol& each) {
+        return each.section == kUndefined && name_of(each.name) == start_name;
+    });
+    const bool has_loader = std::ranges::contains(segments, kInterp, &Segment::type);
+    const auto original_entry = file.get(24, 8);
     const bool library =
-        std::ranges::none_of(symbols,
-                             [&](const Symbol& each) {
-                                 return each.section == kUndefined &&
-                                        name_of(each.name) == start_name;
-                             }) &&
-        (entry_at.contains(kSharedName) ||
-         (file.get(24, 8) == 0 && !std::ranges::contains(segments, kInterp, &Segment::type)));
+        !is_started && (entry_at.contains(kSharedName) || (!original_entry && !has_loader));
+    const bool is_static =
+        !is_started && !library && !has_loader && original_entry && needed_at.empty();
 
     // ── thread-local variables ──
     auto found = system_of({.file = file,
@@ -341,7 +339,8 @@ std::expected<Image, Problem> make(const Request& request) {
                             .relocations = relocations,
                             .name_of = name_of,
                             .offered = exported,
-                            .is_library = library});
+                            .is_library = library,
+                            .is_static = is_static});
     if (!found)
         return wrong(found.error());
     auto& system = *found;
@@ -371,7 +370,7 @@ std::expected<Image, Problem> make(const Request& request) {
             readable.put(headers_at + std::uint64_t{i} * kHeaderSize, kNull, 4);
     for (const auto& each : system.places)
         readable.put(each.entry + 8, 0, 8);
-    auto read = image::read(readable.bytes, false);
+    auto read = image::read(readable.bytes, false, lies->base);
     if (!read)
         return wrong(std::format("{}: {}", read.error().rule, read.error().what));
     // A segment that is executed may also hold constants: the code is what the sections of
@@ -394,16 +393,24 @@ std::expected<Image, Problem> make(const Request& request) {
         if (instructions[i].begin < instructions[i - 1].end)
             return wrong("two of its sections of instructions lie over each other");
     read->code = std::move(instructions);
+    const std::function<std::uint32_t(std::uint64_t)> word_of = [&](std::uint64_t at) {
+        const auto where = offset_of(at);
+        return where ? static_cast<std::uint32_t>(file.get(*where, 4)) : 0;
+    };
     for (const auto& range : read->code)
         for (auto at = (range.begin + 3) / 4 * 4; at + 4 <= range.end; at += 4) {
-            const auto where = offset_of(at);
-            const auto word = where ? static_cast<std::uint32_t>(file.get(*where, 4)) : 0;
+            const auto word = word_of(at);
             if (system.own_pointer && (word & ~0x1fu) == 0xd51bd040)  // msr tpidr_el0
                 return wrong("it sets the thread pointer by itself, and has thread-local storage");
-            if (system.own_pointer && (word & ~0x1fu) == 0xd53bd040)  // mrs
+            if (is_static && (word & ~0x1fu) == 0xd51bd040)
+                system.sets.push_back({at, word & 0x1f});
+            if ((system.own_pointer || is_static) && (word & ~0x1fu) == 0xd53bd040)  // mrs
                 system.reads.push_back({at, word & 0x1f});
-            if (word == 0xd4000001)  // svc #0
-                system.calls.push_back(at);
+            if (word != 0xd4000001)  // svc #0
+                continue;
+            system.calls.push_back(at);
+            if (is_static && begins_otherwise(word_of, at))
+                return wrong("it begins a thread or a process as the C library musl does not");
         }
     auto functions = aarch64::functions_by_descent(*read);
 
@@ -442,7 +449,7 @@ std::expected<Image, Problem> make(const Request& request) {
             out.missing.push_back(name);
         }
     }
-    if (!started && !library)
+    if (!started && !library && !is_static)
         return wrong("it does not start by __libc_start_main");
 
     const auto slot_of = [&](std::uint32_t symbol) -> std::uint64_t {
@@ -473,7 +480,7 @@ std::expected<Image, Problem> make(const Request& request) {
     };
     const auto main_word = library ? 0 : bind("okrt_main", 0);
     const auto exit_slot = slot_of(exit_symbol);
-    const auto exit_word = library || exit_slot ? 0 : bind("exit", exit_symbol);
+    const auto exit_word = !started || exit_slot ? 0 : bind("exit", exit_symbol);
     const auto errno_slot = slot_of(errno_symbol);
     for (auto& each : given)
         each.word = bind(each.what.over, 0);
@@ -488,16 +495,20 @@ std::expected<Image, Problem> make(const Request& request) {
     const std::uint32_t once_word = words;
     words += system.has_area;
     for (std::size_t k = 0; k < kSystemNames.size(); ++k) {
-        const bool is_of_threads = k < kOfThreads;
-        const auto name = kSystemNames[k];
-        if (k == kTold      ? !exported.contains(std::string{name})
-            : is_of_threads ? !system.has_area
-                            : system.calls.empty())
+        const auto& [name, whom] = kSystemNames[k];
+        const bool is_there = exported.contains(std::string{name});
+        const bool is_needed = whom == NeededBy::threads   ? system.has_area
+                               : whom == NeededBy::calls   ? !system.calls.empty()
+                               : whom == NeededBy::statics ? is_static
+                                                           : is_there;
+        if (!is_needed)
             continue;
-        if (!exported.contains(std::string{name}) && !name.starts_with("kal_"))
+        if (!is_there && !name.starts_with("kal_"))
             return wrong(std::format("no library given has {}, by which {}", name,
-                                     is_of_threads ? "a thread's variables are kept"
-                                                   : "its system calls are made"));
+                                     whom == NeededBy::threads ? "a thread's variables are kept"
+                                     : whom == NeededBy::calls
+                                         ? "its system calls are made"
+                                         : "a program linked statically begins and has threads"));
         std::uint32_t symbol = 0;
         for (std::uint32_t i = 1; i < symbols.size() && !symbol; ++i)
             if (symbols[i].section == kUndefined && name_of(symbols[i].name) == name)
@@ -511,24 +522,36 @@ std::expected<Image, Problem> make(const Request& request) {
             each.name = is_named ? add_string(name_of_variable(name_of(each.name))) : 0;
             each.info = static_cast<std::uint8_t>(each.info & 0xf0) | kFunction;
         }
+    const std::uint32_t told_words = words;  // what Linux tells a program
+    words += is_static ? 2 * kTags.size() : 0;
     const std::uint32_t pair_words = words;
     for (const auto& each : system.pairs)
         bound.push_back({words, each.symbol}), words += 2;
 
     // ── the needed libraries ──
-    std::vector<std::uint32_t> needed_names;
+    const auto c_library = [&]() -> std::expected<std::uint32_t, Problem> {
+        for (const auto& each : request.names)
+            if (each.starts_with("libokrt"))
+                return add_string(each);
+        return wrong("no C library is given for it to run over (libokrt)");
+    };
+    std::uint32_t added_library = 0;  // that a program linked statically needs, and does not say
+    if (is_static) {
+        const auto name = c_library();
+        if (!name)
+            return std::unexpected(name.error());
+        added_library = *name;
+    }
     for (std::size_t i = 0; i < needed_at.size(); ++i) {
         const auto name = name_of(static_cast<std::uint32_t>(file.get(needed_at[i], 8)));
         // musl's own names for itself, and the one a distribution gives it.
         if ((name != "libc.so" && !name.starts_with("libc.musl")) ||
             std::ranges::contains(request.names, name))
             continue;
-        std::size_t c_library = 0;
-        for (; c_library < request.names.size() && !request.names[c_library].starts_with("libokrt");
-             ++c_library) {}
-        if (c_library == request.names.size())
-            return wrong("no C library is given for it to run over (libokrt)");
-        file.put(needed_at[i], add_string(request.names[c_library]), 8);
+        const auto given_name = c_library();
+        if (!given_name)
+            return std::unexpected(given_name.error());
+        file.put(needed_at[i], *given_name, 8);
     }
 
     // ── the layout ──
@@ -545,26 +568,30 @@ std::expected<Image, Problem> make(const Request& request) {
     // The functions that stand for the system take as many words wherever they lie.
     Code counted;
     const auto system_functions = write_system(counted, system, system_words).functions.size();
+    if (is_static)
+        write_way_in(counted, system_words, 0, 0, lies->base);
     const std::uint64_t code_words =
-        (library ? (without.empty() && given.empty() ? kNothingWords : 0)
-                 : kEntryWords + kShimWords + kStartWords) +
+        (library     ? (without.empty() && given.empty() ? kNothingWords : 0)
+         : is_static ? kEntryWords
+                     : kEntryWords + kShimWords + kStartWords) +
         std::uint64_t{without.size() + given.size()} * kMissingWords + counted.words.size();
     std::vector<std::uint64_t> pieces;  // the front end's functions, in order
 
-    // The new program headers must lie in memory where the file's header says they lie in the file,
-    // as those of a linked image do: the tables are placed at one number for both.
-    const std::uint64_t tables_address =
-        round(std::max<std::uint64_t>(highest, file.bytes.size()), kAlign);
-    const std::uint64_t tables_offset = tables_address;
+    // What is written lies behind all there is, in the file and in the memory, each counted by
+    // itself: memory that begins as zeros is not in the file. A loader finds the program headers in
+    // memory by the segment that holds them in the file.
+    const std::uint64_t tables_address = round(highest, kAlign);
+    const std::uint64_t tables_offset = round(file.bytes.size(), kAlign);
     // The tables first, their size found by writing them with addresses that are not yet right.
-    const auto rela_count = rela_size / kRelaEntry + bound.size() +
-                            std::ranges::count_if(system.places,
-                                                  [](const System::Place& each) {
-                                                      return !each.fixed && each.among_calls;
-                                                  }) +
-                            std::ranges::count_if(system.places, [](const System::Place& each) {
-                                return each.pair.has_value();
-                            });
+    const auto rela_count =
+        rela_size / kRelaEntry + bound.size() +
+        std::ranges::count_if(system.places,
+                              [](const System::Place& each) {
+                                  return !each.fixed && each.among_calls;
+                              }) +
+        std::ranges::count_if(system.places,
+                              [](const System::Place& each) { return each.pair.has_value(); }) +
+        (is_static ? 2 : 0);
     const auto new_headers =
         header_count + 4 +
         (std::ranges::contains(segments, kFrameSearch, &Segment::type) ? 0u : 1u);
@@ -594,12 +621,14 @@ std::expected<Image, Problem> make(const Request& request) {
         original.push_back(function);
     std::ranges::sort(original);
     original.erase(std::ranges::unique(original).begin(), original.end());
-    const std::uint64_t own_functions = (library ? (without.empty() && given.empty() ? 1 : 0) : 3) +
+    const std::uint64_t own_functions = (library     ? (without.empty() && given.empty() ? 1 : 0)
+                                         : is_static ? 2
+                                                     : 3) +
                                         given.size() + without.size() + system_functions;
     const std::uint64_t total_functions = original.size() + own_functions;
     const std::uint64_t frames_size = 20 + total_functions * 20 + 4;
     const std::uint64_t table_size = 12 + total_functions * 8;
-    const bool has_note = system.any() || system_named[kTold];
+    const bool has_note = system.any() || system_named[Named::told];
     const std::uint64_t note_size = 12 + 8 + 16 + (has_note ? kSystemNote : 0);
     std::uint64_t size = headers_size;
     const auto place = [&](std::uint64_t length) {
@@ -624,15 +653,23 @@ std::expected<Image, Problem> make(const Request& request) {
     for (std::uint64_t at = dynamic->offset; file.holds(at, 16) && file.get(at, 8) != 0; at += 16)
         entries.push_back({static_cast<std::int64_t>(file.get(at, 8)), at});
     const std::uint64_t dynamic_size =
-        (entries.size() + 8) * 16;  // with room for what a translation adds
+        (entries.size() + 12) * 16;  // with room for what is added here and by a translation
     const std::uint64_t data_size = std::uint64_t{words} * 8 + dynamic_size;
     const auto word_at = [&](std::uint32_t word) { return data_address + std::uint64_t{word} * 8; };
 
     // ── the code ──
-    const auto original_entry = file.get(24, 8);
     auto entry_address = original_entry;
     Code code{.at = code_address, .words = {}};
-    if (!library) {
+    system_words.once = word_at(once_word);
+    for (std::size_t k = 0; k < kSystemNames.size(); ++k)
+        system_words.functions[k] = system_named[k] ? word_at(system_named[k]) : 0;
+    if (is_static) {
+        entry_address = code_address;
+        const auto way_in = entry_address + kEntryWords * 4;
+        entry(code, way_in, word_at(main_word));
+        write_way_in(code, system_words, word_at(told_words), original_entry, lies->base);
+        pieces = {entry_address, way_in};
+    } else if (!library) {
         const auto exit_address = exit_slot ? exit_slot : word_at(exit_word);
         entry_address = code_address;
         const auto shim_address = entry_address + kEntryWords * 4;
@@ -673,14 +710,13 @@ std::expected<Image, Problem> make(const Request& request) {
         symbols[symbol].section = kDefined, symbols[symbol].value = at,
         symbols[symbol].size = kMissingWords * 4;
     }
-    system_words.once = word_at(once_word);
-    for (std::size_t k = 0; k < kSystemNames.size(); ++k)
-        system_words.functions[k] = system_named[k] ? word_at(system_named[k]) : 0;
     const auto system_code = write_system(code, system, system_words);
     std::vector<std::uint64_t> taken;  // the instructions in whose place there is a branch
     for (const auto& each : system.reads)
         taken.push_back(each.at);
     taken.append_range(system.calls);
+    for (const auto& each : system.sets)
+        taken.push_back(each.at);
     pieces.append_range(system_code.functions);
     for (std::size_t i = 0; i < system.offers.size(); ++i) {
         const auto& offer = system.offers[i];
@@ -725,7 +761,7 @@ std::expected<Image, Problem> make(const Request& request) {
         for (const auto each :
              {system_code.find, system_code.leave, system_code.own, system_code.named,
               system_code.call, system_code.apart, system_code.places, system_code.end,
-              std::uint64_t{system.own_pointer}, system_words.functions[kTold]})
+              std::uint64_t{system.own_pointer}, system_words.functions[Named::told], lies->base})
             tables.put(each, 8);
     }
 
@@ -819,6 +855,22 @@ std::expected<Image, Problem> make(const Request& request) {
             relative(each.address + 8,
                      word_at(pair_words + 2 * static_cast<std::uint32_t>(*each.pair)));
     }
+    // What Linux tells a program of itself: where its headers are, and its entry.
+    if (is_static) {
+        const auto within = std::ranges::find_if(segments, [&](const Segment& each) {
+            return each.type == kLoad && each.offset <= lies->headers &&
+                   lies->headers + std::uint64_t{lies->count} * kHeaderSize <=
+                       each.offset + each.file_size;
+        });
+        if (within == segments.end())
+            return wrong("its program headers are not in a loaded segment");
+        const auto value = [&](Told tag) {
+            const auto at = std::ranges::find(kTags, std::uint64_t{tag}) - kTags.begin();
+            return word_at(told_words + 2 * static_cast<std::uint32_t>(at) + 1);
+        };
+        relative(value(at_headers), within->address + (lies->headers - within->offset));
+        relative(value(at_entry), original_entry);
+    }
     for (const auto& [word, symbol] : bound)
         tables.put(word_at(word), 8), tables.put(std::uint64_t{symbol} << 32 | kGlobDat, 8),
             tables.put(0, 8);
@@ -836,9 +888,9 @@ std::expected<Image, Problem> make(const Request& request) {
         file.put(entry_at.at(kHash), hash_address, 8);  // the old one counts the names there were
     Out moved;                                          // the dynamic section, at its new place
     for (const auto& [tag, at] : entries)
-        if (tag != kVersym && tag != kVersionDefined && tag != kVersionDefined + 1 &&
-            tag != kVersionNeeded && tag != kVersionNeeded + 1 && tag != kDescriptorStub &&
-            tag != kDescriptorWord)
+        if (!(is_static && std::ranges::contains(kBeforeAndAfter, tag)) && tag != kVersym &&
+            tag != kVersionDefined && tag != kVersionDefined + 1 && tag != kVersionNeeded &&
+            tag != kVersionNeeded + 1 && tag != kDescriptorStub && tag != kDescriptorWord)
             moved.put(static_cast<std::uint64_t>(tag), 8), moved.put(file.get(at + 8, 8), 8);
     if (!entry_at.contains(kHash))
         moved.put(kHash, 8), moved.put(hash_address, 8);
@@ -846,6 +898,14 @@ std::expected<Image, Problem> make(const Request& request) {
         moved.put(kRela, 8), moved.put(relocations_address, 8), moved.put(kRelaSize, 8),
             moved.put(rela_count * kRelaEntry, 8), moved.put(kRelaEntrySize, 8),
             moved.put(kRelaEntry, 8);
+    if (is_static) {
+        moved.put(kNeeded, 8), moved.put(added_library, 8);
+        // Its C library relocates it once more as it begins, by the old section, where a loader has
+        // done so: that says there is nothing to relocate.
+        for (const auto tag : {kRelaSize, kShortRelaSize})
+            if (entry_at.contains(tag))
+                file.put(entry_at.at(tag), 0, 8);
+    }
     while (moved.size() < dynamic_size)
         moved.put(0, 8);
     const auto dynamic_address = data_address + std::uint64_t{words} * 8;
@@ -934,6 +994,14 @@ std::expected<Image, Problem> make(const Request& request) {
     file.bytes.resize(code_offset);
     for (const auto word : code.words)
         file.put(file.bytes.size(), word, 4);
+    if (is_static)
+        for (std::uint32_t i = 0; i < kTags.size(); ++i) {
+            const auto value = kTags[i] == at_header_size    ? std::uint64_t{kHeaderSize}
+                               : kTags[i] == at_header_count ? std::uint64_t{lies->count}
+                                                             : 0;
+            const auto at = data_offset + (told_words + 2 * i) * 8;
+            file.put(at, kTags[i], 8), file.put(at + 8, value, 8);
+        }
     for (std::size_t i = 0; i < system.pairs.size(); ++i)
         file.put(data_offset + (pair_words + 2 * i + 1) * 8, system.pairs[i].addend, 8);
     file.bytes.resize(data_offset + std::uint64_t{words} * 8);

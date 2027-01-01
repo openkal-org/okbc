@@ -282,7 +282,8 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
 
 }  // namespace
 
-std::expected<Translation, Refusal> translate(const Request& request) {
+std::expected<Translation, Refusal> translate(const Request& asked) {
+    auto request = asked;
     if (request.part)
         return std::unexpected(
             refused("", request.part->begin,
@@ -298,6 +299,10 @@ std::expected<Translation, Refusal> translate(const Request& request) {
                 return std::unexpected(
                     refused(library.error().rule, library.error().address,
                             std::format("{}: {}", each.name, library.error().what)));
+            if (library->only_at)
+                return std::unexpected(
+                    refused("", 0,
+                            std::format("{} holds at one address, and no library can", each.name)));
             if (library->soname.empty())
                 library->soname = each.name;
             libraries.push_back(std::move(*library));
@@ -307,6 +312,14 @@ std::expected<Translation, Refusal> translate(const Request& request) {
             return std::unexpected(
                 refused(merged.error().rule, merged.error().address, merged.error().what));
         read = std::move(*merged);
+    }
+    if (read->only_at) {
+        constexpr std::uint64_t kMostAddress = std::uint64_t{1} << 31;
+        if (read->memory.size() > kMostAddress - std::min(read->only_at, kMostAddress))
+            return std::unexpected(
+                refused("", 0,
+                        "at the one address it holds at, it and what it needs lie beyond 2 GiB"));
+        request.base = read->only_at;
     }
     if (part_of(*read, request).library)
         image::give_way(*read);

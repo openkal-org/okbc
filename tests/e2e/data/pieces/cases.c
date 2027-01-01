@@ -9,6 +9,7 @@ long shapes(long a, long b);
 long handed(long a, long b);
 long unreached(long a);
 long outlined(long a);
+long probed(long a);
 /* Is never called with what it goes on from: the compiler of its callers knew, and the one that
  * reads them does not. */
 volatile int may_end;
@@ -101,4 +102,5 @@ void cases(void) {
         number("handed", handed(i * 9 + 1, i * 4 + 2));
     number("behind", unreached(5) * 1000 + unreached(-2));
     number("a page at a time", outlined(7));
+    number("and in place", probed(probed(1)) * 10 + probed(0));
 }

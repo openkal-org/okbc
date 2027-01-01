@@ -15,8 +15,8 @@ namespace okbc::aarch64 {
 namespace {
 
 bool calls(std::uint32_t word) {
-    return (word & 0xfc000000) == 0x94000000 || (word & 0xfffffc1f) == 0xd63f0000 ||
-           (word & 0xfefff800) == 0xd63f0800;
+    return ((word & 0xfc000000) == 0x94000000 && word != kCallsNext) ||
+           (word & 0xfffffc1f) == 0xd63f0000 || (word & 0xfefff800) == 0xd63f0800;
 }
 
 // Whether the call or branch at `at` may come back from where it goes: all do but the calls that
@@ -1245,7 +1245,8 @@ std::vector<bool> may_return(const Context& context, std::span<const image::Func
                 case Flow::stop:
                     break;
                 case Flow::next:
-                    work.push_back(at + 4);
+                    if (word != kSystemCall || at + 8 <= end)
+                        work.push_back(at + 4);
                     break;
                 case Flow::call:
                 case Flow::call_register:
