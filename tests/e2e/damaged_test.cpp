@@ -169,6 +169,8 @@ struct Images {
     // A library with thread-local variables, the C library that has what keeps them, the image of
     // the one library over the other, and the image of a program over both.
     Bytes kept, threaded, kept_made, apart_made;
+    // A program linked statically to lie at one address, and its image.
+    Bytes at_one, at_one_made;
 };
 
 std::expected<Images, std::string> build() {
@@ -225,7 +227,8 @@ std::expected<Images, std::string> build() {
                      std::vector{file("front", "libc.c"), file("front", "threads_names.c")}},
           std::tuple{"libokrt_threads.okso", "libokrt.okso",
                      std::vector{file("front", "okrt.c"), file("front", "threads.c"),
-                                 file("program", "note.s")}},
+                                 file("front", "statics_library.c"),
+                                 "-Wa,-I" + (data / "jumps").string(), file("program", "note.s")}},
           std::tuple{"libkept.so", "libkept.so", std::vector{file("front", "kept.c")}}}) {
         std::vector<std::string> argv{"-fPIC",
                                       "-shared",
@@ -245,7 +248,13 @@ std::expected<Images, std::string> build() {
                                    "libc_threads.so"});
         made.status != 0)
         return std::unexpected("apart: " + made.err);
-    Images out{read("own.oke"), read("program"), read("libokrt.okso"), {}, {}, {}, {}, {}};
+    if (const auto made =
+            compile("aarch64-linux-musl", {"-fno-pie", "-static", "-DFIXED", "-Wl,--eh-frame-hdr",
+                                           "-o", "at_one", file("front", "statics.c")});
+        made.status != 0)
+        return std::unexpected("at one address: " + made.err);
+    Images out;
+    out.own = read("own.oke"), out.program = read("program"), out.library = read("libokrt.okso");
     const auto made = okbc::front::make(
         {.program = out.program, .needed = {out.library}, .names = {"libokrt.okso"}});
     if (!made)
@@ -270,6 +279,16 @@ std::expected<Images, std::string> build() {
              .needed = {{"libokrt.okso", out.threaded}, {"libkept.so", out.kept_made}}});
         !whole)
         return std::unexpected("apart, translated: " + whole.error().what);
+    out.at_one = read("at_one");
+    const auto at_one = okbc::front::make(
+        {.program = out.at_one, .needed = {out.threaded}, .names = {"libokrt.okso"}});
+    if (!at_one)
+        return std::unexpected("the front end, at one address: " + at_one.error().what);
+    out.at_one_made = at_one->bytes;
+    if (const auto whole =
+            okbc::translate({.image = out.at_one_made, .needed = {{"libokrt.okso", out.threaded}}});
+        !whole)
+        return std::unexpected("at one address, translated: " + whole.error().what);
     return out;
 }
 
@@ -303,6 +322,14 @@ void damaged_images_are_read_or_refused() {
         return translated(
             okbc::translate({.image = images.apart_made,
                              .needed = {{"libokrt.okso", images.threaded}, {"libkept.so", file}}}));
+    });
+    hold("a program at one address", images.at_one, 1500, [&](const Bytes& file) {
+        return front_made(okbc::front::make(
+            {.program = file, .needed = {images.threaded}, .names = {"libokrt.okso"}}));
+    });
+    hold("its image", images.at_one_made, 1500, [&](const Bytes& file) {
+        return translated(
+            okbc::translate({.image = file, .needed = {{"libokrt.okso", images.threaded}}}));
     });
 }
 

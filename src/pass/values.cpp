@@ -400,7 +400,8 @@ void values(ir::Function& function) {
             code.push_back(made);
             return made.it.result;
         };
-        // What a record holds of a register is of use only where the code behind the call reads it.
+        // What a record holds of a register is of use only where the code behind the call reads it,
+        // but for the stack pointer: what the call kept in the memory is found by it.
         std::unordered_map<Value, std::size_t> got;  // the variable each `get` of the block reads
         const auto read_behind = [&](std::size_t l) {
             return std::ranges::any_of(part.exit.edges, [&](const Edge& edge) {
@@ -412,7 +413,8 @@ void values(ir::Function& function) {
                 got[node.it.result] = static_cast<std::size_t>(node.it.immediate);
             if (node.it.op == Op::hold)
                 if (const auto from = got.find(node.operands[0]);
-                    from != got.end() && !stays[from->second] && !read_behind(from->second))
+                    from != got.end() && !stays[from->second] && !read_behind(from->second) &&
+                    node.it.immediate != ir::record::sp)
                     continue;
             for (auto& operand : node.operands)
                 operand = resolve(operand);

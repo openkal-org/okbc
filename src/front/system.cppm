@@ -19,6 +19,9 @@
 //
 // A system call is the C library's `syscall` instead, called by a function that gives what the
 // system would.
+//
+// A program linked statically has the thread pointer to itself, and its threads by system calls
+// (statics.cppm).
 module okbc.front:system;
 
 import std;
@@ -63,11 +66,14 @@ struct System {
     // Whether the thread pointer its code reads is the area's beginning, and where it reads it.
     struct Read {
         std::uint64_t at{0};
-        unsigned to{0};  // the register
+        unsigned which{0};  // the register
     };
     bool own_pointer{false};
     std::vector<Read> reads;
     std::vector<std::uint64_t> calls;  // where it makes a system call
+    // Of a program linked statically: where it sets the thread pointer, and from which register.
+    bool is_static{false};
+    std::vector<Read> sets;
 
     bool any() const {
         return has_area || !places.empty() || !calls.empty();
@@ -82,25 +88,48 @@ struct Program {
     std::span<const Relocations> relocations;
     const std::function<std::string(std::uint32_t)>& name_of;
     const std::map<std::string, Offered>& offered;  // by the libraries it is to run over
-    bool is_library{false};
+    bool is_library{false}, is_static{false};
 };
 // How the program comes to its threads' variables, or why it cannot.
 std::expected<System, std::string> system_of(const Program& program);
 
-// The names the functions below go by: the first six where there are variables of threads, the
-// next two where there are system calls. The last is called by a translation, where the program is
-// asked for something as it computes: a C library runs the handlers of signals at a system call,
-// and this is one that does nothing else.
-constexpr std::array<std::string_view, 9> kSystemNames{"pthread_once",
-                                                       "pthread_key_create",
-                                                       "pthread_getspecific",
-                                                       "pthread_setspecific",
-                                                       "kal_alloc",
-                                                       "kal_free",
-                                                       "syscall",
-                                                       "__errno_location",
-                                                       "getppid"};
-constexpr std::size_t kOfThreads = 6, kTold = 8;
+// The names the functions below go by, and which programs need them: those with variables of
+// threads, those that make system calls, those linked statically. `told` is called by a
+// translation, where the program is asked for something as it computes: a C library runs the
+// handlers of signals at a system call, and this is one that does nothing else.
+enum class NeededBy { threads, calls, statics, translation };
+struct NamedFunction {
+    std::string_view name;
+    NeededBy whom;
+};
+constexpr std::array<NamedFunction, 13> kSystemNames{{{"pthread_once", NeededBy::threads},
+                                                      {"pthread_key_create", NeededBy::threads},
+                                                      {"pthread_getspecific", NeededBy::threads},
+                                                      {"pthread_setspecific", NeededBy::threads},
+                                                      {"kal_alloc", NeededBy::threads},
+                                                      {"kal_free", NeededBy::threads},
+                                                      {"syscall", NeededBy::calls},
+                                                      {"__errno_location", NeededBy::calls},
+                                                      {"pthread_create", NeededBy::statics},
+                                                      {"pthread_detach", NeededBy::statics},
+                                                      {"pthread_exit", NeededBy::statics},
+                                                      {"getauxval", NeededBy::statics},
+                                                      {"getppid", NeededBy::translation}}};
+enum Named : std::size_t {
+    once,
+    create_key,
+    get_kept,
+    set_kept,
+    allocate,
+    release,
+    ask,
+    error,
+    begin_thread,
+    leave_thread,
+    end_thread,
+    told_by_system,
+    told
+};
 
 // Where the words lie that the functions go by.
 struct SystemWords {
@@ -115,8 +144,9 @@ struct SystemCode {
     std::uint64_t own{0}, named{0};      // what descriptors call: for the image's own, by a name
     std::vector<std::uint64_t> offered;  // of each of `System::offers`
     std::uint64_t call{0};  // a system call, as a function: x0 … x5, and its number in x8
-    // What only a processor goes through: from `places` on what each of `System::reads` and then
-    // of `System::calls` branches to, and before it the functions that those go by.
+    // What only a processor goes through: from `places` on what each of `System::reads`, then of
+    // `System::calls` and of `System::sets` branches to, and before it the functions that those go
+    // by.
     std::uint64_t apart{0}, places{0}, end{0};
 };
 SystemCode write_system(Code& code, const System& system, const SystemWords& words);

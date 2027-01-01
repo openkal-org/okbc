@@ -122,8 +122,24 @@ std::vector<std::uint64_t> functions_by_descent(const image::Image& image) {
     };
     for (const auto& function : image.functions)
         add(function.address);
+    // Where a program begins, a few instructions take the stack as the system left it, and go to a
+    // function, which may lie right behind them.
+    constexpr unsigned kMostBefore = 16;
+    for (unsigned i = 0; image.entry && i < kMostBefore && text.holds(image.entry + 4 * i); ++i)
+        if (const auto at = image.entry + 4 * i; text.word(at) >> 26 == 5) {  // B
+            add(flow_of(text.word(at), at).target);
+            break;
+        }
+    // The pointers of an image that holds at one address are words that read as addresses of it,
+    // and a few are none: the end of a name, two small numbers. One of code is a function's only
+    // where no other function goes on into it, which is asked when the others are known.
+    std::vector<std::uint64_t> doubtful;
     for (const auto& pointer : image.pointers)
-        if (pointer.import_index == image::kNone && !pointer.absolute)
+        if (pointer.import_index != image::kNone || pointer.absolute)
+            continue;
+        else if (image.only_at)
+            doubtful.push_back(pointer.value);
+        else
             add(pointer.value);
     for (const auto& range : image.code)
         for (auto at = range.begin; at + 4 <= range.end && at + 4 <= image.memory.size(); at += 4) {
@@ -139,30 +155,68 @@ std::vector<std::uint64_t> functions_by_descent(const image::Image& image) {
                 add(*made);
         }
     // A branch out of the function it is in goes to where one begins, which may show more.
-    for (bool more = true; more;) {
-        more = false;
-        std::vector<std::uint64_t> found;
-        for (auto each = starts.begin(); each != starts.end(); ++each) {
-            const auto after = std::next(each);
-            const auto end =
-                std::min(text.end_of(*each), after == starts.end()
-                                                 ? std::numeric_limits<std::uint64_t>::max()
-                                                 : *after);
-            for (auto at = *each; at < end; at += 4) {
+    const auto follow = [&] {
+        for (bool more = true; more;) {
+            more = false;
+            std::vector<std::uint64_t> found;
+            for (auto each = starts.begin(); each != starts.end(); ++each) {
+                const auto after = std::next(each);
+                const auto end =
+                    std::min(text.end_of(*each), after == starts.end()
+                                                     ? std::numeric_limits<std::uint64_t>::max()
+                                                     : *after);
+                for (auto at = *each; at < end; at += 4) {
+                    const auto flow = flow_of(text.word(at), at);
+                    if (flow.kind != Flow::jump && flow.kind != Flow::conditional)
+                        continue;
+                    if (flow.target >= *each && flow.target < end)
+                        continue;
+                    if (text.holds(flow.target) && !text.stub(flow.target) &&
+                        !starts.contains(flow.target) &&
+                        !(within(flow.target) && recorded(flow.target) == recorded(at)) &&
+                        is_code(image, *each, at) && is_code(image, flow.target, flow.target))
+                        found.push_back(flow.target);
+                }
+            }
+            for (const auto address : found)
+                more = starts.insert(address).second || more;
+        }
+    };
+    follow();
+    std::unordered_set<std::uint64_t> walked, gone_on_to;
+    const auto walk = [&](std::uint64_t start) {
+        const auto after = starts.upper_bound(start);
+        const auto end =
+            after == starts.end() ? text.end_of(start) : std::min(text.end_of(start), *after);
+        std::vector<std::uint64_t> work{start};
+        while (!work.empty()) {
+            auto at = work.back();
+            work.pop_back();
+            for (bool on = true; on && at < end && walked.insert(at).second; at += 4) {
                 const auto flow = flow_of(text.word(at), at);
-                if (flow.kind != Flow::jump && flow.kind != Flow::conditional)
-                    continue;
-                if (flow.target >= *each && flow.target < end)
-                    continue;
-                if (text.holds(flow.target) && !text.stub(flow.target) &&
-                    !starts.contains(flow.target) &&
-                    !(within(flow.target) && recorded(flow.target) == recorded(at)) &&
-                    is_code(image, *each, at) && is_code(image, flow.target, flow.target))
-                    found.push_back(flow.target);
+                const bool branches = flow.kind == Flow::jump || flow.kind == Flow::conditional;
+                if (branches && flow.target > start && flow.target < end)
+                    gone_on_to.insert(flow.target), work.push_back(flow.target);
+                // What is called may not come back, and then another function may stand here.
+                on = flow.kind == Flow::next || flow.kind == Flow::conditional ||
+                     flow.kind == Flow::call || flow.kind == Flow::call_register;
+                if (flow.kind == Flow::next || flow.kind == Flow::conditional)
+                    gone_on_to.insert(at + 4);
             }
         }
-        for (const auto address : found)
-            more = starts.insert(address).second || more;
+    };
+    if (!doubtful.empty()) {
+        for (const auto start : starts)
+            walk(start);
+        std::ranges::sort(doubtful);
+        for (const auto address : doubtful) {
+            const auto before = starts.size();
+            if (!gone_on_to.contains(address))
+                add(address);
+            if (starts.size() != before)
+                walk(address);
+        }
+        follow();
     }
     return {starts.begin(), starts.end()};
 }

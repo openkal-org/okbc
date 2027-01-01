@@ -77,6 +77,9 @@ struct Flow {
     std::uint64_t target{0};  // of `jump`, `conditional` and `call`
     unsigned reg{0};          // of `call_register` and `jump_register`
 };
+// The call of the instruction behind it, which a linker writes for a function that is not there:
+// what it does is what `adr x30, .+4` does.
+constexpr std::uint32_t kCallsNext = 0x94000001, kLinksNext = 0x1000003e;
 Flow flow_of(std::uint32_t word, std::uint64_t address);
 bool moves_sp(std::uint32_t word);  // whether an instruction writes the stack pointer
 
@@ -133,6 +136,12 @@ struct Effects {
     std::vector<FromFrame> restores;
     bool operator==(const Effects&) const = default;
 };
+
+// The registers an instruction that is no branch reads, and those it writes.
+struct Uses {
+    Registers reads, writes;
+};
+Uses uses_of(std::uint32_t word);
 
 // What is handed to a function that keeps no convention, and how far it moves the stack pointer.
 struct Handed {
@@ -428,6 +437,13 @@ private:
     std::vector<std::pair<std::int64_t, std::uint32_t>> held_variables() const;
     void hold(Value site);  // before a call that a copy may be begun beneath
     void enter_anew();
+    // The function that makes the system call at `at`, where the image has one.
+    std::optional<std::uint32_t> system_called(std::uint64_t at) const;
+    // Of each system call that a copy may be begun beneath, by the address behind it: what it
+    // leaves as it was, and the code behind it reads, of the registers a call does not keep. They
+    // are handed through the memory, as to a function that keeps no convention.
+    void find_across();
+    std::map<std::uint64_t, Handed> across_;
     // Loops keep the one way in that they have, their header. What enters one elsewhere — an
     // activation made anew behind a call in it, or come back into at a landing pad — goes by the
     // header, which is told where to go on.

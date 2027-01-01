@@ -8,7 +8,7 @@ openkal in the module's host; it knows nothing of okbc but this.
 | | |
 |---|---|
 | M-1 | The module imports its memory, `okbc.memory`: wasm32, shared, with a maximum of 65536 pages. The runner makes a shared memory of at least ⌈`end` / 65536⌉ pages, with any maximum up to that. |
-| M-2 | The image lies at `okbc.base`, an exported constant (`i32`), a multiple of 65536 and not 0, as a loader maps it: its ELF header and program headers are there where they lie in a loaded segment, as in every image `okld` writes, and with them the dynamic section and the notes. The bytes of the instructions that were translated read as 0: nothing runs them there, and what lies among them that is not an instruction is kept. The first 65536 bytes hold nothing of the image: see [below](#the-first-65536-bytes). |
+| M-2 | The image lies at `okbc.base`, an exported constant (`i32`), a multiple of 65536 and not 0, as a loader maps it: its ELF header and program headers are there where they lie in a loaded segment, as in every image `okld` writes, and with them the dynamic section and the notes. The bytes of the instructions that were translated read as 0: nothing runs them there, and what lies among them that is not an instruction is kept. The first 65536 bytes hold nothing of the image: see [below](#the-first-65536-bytes). `okbc.base` is 65536 but for an image that holds at one address, whose own it is; what lies between is the runner's. |
 | M-3 | `okbc.end`, an exported constant (`i32`), is the first address past the image and what the module keeps with it. What lies above is the runner's to give out (`kal_alloc`, `kal_region_*`, `kal_map_*`). |
 | M-4 | Pointers in memory are 64 bits wide, their upper half 0. |
 

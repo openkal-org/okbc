@@ -6,7 +6,7 @@ image that breaks one, naming the rule and the place. It does not guess.
 | | Rule | Known by |
 |---|---|---|
 | T-1 | Every function's first instruction is recorded | the search table of `.eh_frame_hdr` |
-| T-2 | Every word of data that holds an address has a relocation | an image is position-independent |
+| T-2 | Every word of data that holds an address has a relocation, but in an image that holds at one address (the last section) | an image is position-independent |
 | T-3 | A code segment holds instructions alone | every word between a function's first instruction and the next function's decodes |
 | T-4 | No value in register `x18` is relied on after a call | the instructions |
 | T-5 | A jump to an address goes to a place of its function that can be told (a switch's table entry, an address it holds on every way, a place marked, made or pointed at), or leaves the function | the ways through the function |
@@ -46,7 +46,7 @@ them is taken as well, for a test.
 A program of a system has things of it by its own instructions that an image does not have: the thread pointer and the
 storage of its threads, and system calls. The front end writes functions in their place, and a note that says where
 they are. A loader knows nothing of the note and passes it over: the image runs by itself. Its owner is `okbc`, its
-type 1, and it holds ten numbers of 64 bits, addresses or 0 but for `pointer`:
+type 1, and it holds eleven numbers of 64 bits, addresses or 0 but for `pointer`:
 
 | | |
 |---|---|
@@ -60,8 +60,15 @@ type 1, and it holds ten numbers of 64 bits, addresses or 0 but for `pointer`:
 | end | |
 | pointer | 1 where the thread pointer that the image reads is the beginning of the area |
 | told | a word that holds the address of a function of the C library (`getppid`) at whose call handlers of signals run: a translation calls it where the program is asked for something as it computes ([module.md](module.md), M-29) |
+| base | the address the image holds at, a multiple of 65536, or 0 where it holds at any |
 
 An instruction that was replaced is a branch to its five. The third of them is `mov xN, x0` where the thread pointer was
-read into `xN`, and `nop` where a system call was made; the fifth is a branch to what follows the instruction. A
-translation reads `mrs xN, tpidr_el0` or `svc #0` in its place, and nothing between `apart` and `end`. An image whose
-note says what is not so is refused.
+read into `xN`, and `nop` where a system call was made; where the pointer was set from `xN`, the second is `mov x0, xN`
+and the third a call. The fifth is a branch to what follows the instruction. A translation reads `mrs xN, tpidr_el0`,
+`svc #0` or `msr tpidr_el0, xN` in its place, and nothing between `apart` and `end`. An image whose note says what is
+not so is refused.
+
+An image that holds at one address was linked to lie there. Its addresses are counted from 0, as those of every image,
+and a translation has it at `base`: `okbc.base` is that number ([module.md](module.md), M-2). No relocation says which
+of its words are addresses. A word that reads as one is taken for one, which changes nothing, the image being where
+they are right; what is learned is where functions begin and where a switch goes. No library holds so.

@@ -334,13 +334,14 @@ std::uint32_t import_of(Gathered& gathered, std::string_view name, std::string_v
 }
 
 // The note of okbc's front end, where a segment of notes has it: the functions that stand for the
-// system. Where the thread pointer was read, or a system call made, there is a branch to what only
-// a processor goes through; it is read here as the instruction that it stands for. What is wrong
-// with it, or nothing.
+// system. Where the thread pointer was read or set, or a system call made, there is a branch to
+// what only a processor goes through; it is read here as the instruction that it stands for. What
+// is wrong with it, or nothing.
 std::string take_note(Image& image, std::span<const std::byte> bytes, std::uint64_t at,
                       std::uint64_t size) {
-    constexpr std::uint64_t kHead = 12, kOwner = 8, kNumbers = 10, kPlaceWords = 5;
+    constexpr std::uint64_t kHead = 12, kOwner = 8, kNumbers = 11, kPlaceWords = 5;
     constexpr std::uint32_t kPointerRead = 0xd53bd040, kTaken = 0xaa0003e0;   // mrs; mov xN, x0
+    constexpr std::uint32_t kPointerSet = 0xd51bd040, kGiven = 0xaa0003e0;    // msr; mov x0, xN
     constexpr std::uint32_t kSystemCall = 0xd4000001, kNothing = 0xd503201f;  // svc #0; nop
     const Bytes file{bytes}, memory{image.memory};
     const auto end = at + size;
@@ -363,6 +364,9 @@ std::string take_note(Image& image, std::span<const std::byte> bytes, std::uint6
                       .call = number(4),
                       .pointed = number(8) != 0,
                       .told = number(9)};
+        image.only_at = number(10);
+        if (image.only_at % 65536 || image.only_at > kMostSpan)
+            return "the note of okbc's front end has it lie where no image can";
         if (system.told % 8 || !memory.holds(system.told, 8))
             return "the note of okbc's front end names a word where none is";
         for (const auto each : {system.find, system.leave, system.own, system.named, system.call})
@@ -379,18 +383,23 @@ std::string take_note(Image& image, std::span<const std::byte> bytes, std::uint6
                 last < places || last != range->end || (last - places) % (4 * kPlaceWords))
                 return "the note of okbc's front end names code where there is none";
             for (auto from = places; from < last; from += 4 * kPlaceWords) {
-                const auto taken = memory.u32(from + 8), back = memory.u32(from + 16);
+                const auto given = memory.u32(from + 4), taken = memory.u32(from + 8),
+                           back = memory.u32(from + 16);
                 const auto behind = from + 16 +
                                     static_cast<std::uint64_t>(static_cast<std::int64_t>(
                                         static_cast<std::int32_t>(back << 6) >> 4));
                 const auto place = behind - 4;
                 const auto there = 0x14000000 | ((from - place) >> 2 & 0x3ffffff);
                 const bool reads = (taken & ~0x1fu) == kTaken && system.find,
-                           calls = taken == kNothing && system.call;
-                if ((!reads && !calls) || back >> 26 != 5 || !image.in_code(place) ||
+                           calls = taken == kNothing && system.call,
+                           sets = taken >> 26 == 0x25 && system.find &&  // bl
+                                  (given & ~0x1f0000u) == kGiven;
+                if ((!reads && !calls && !sets) || back >> 26 != 5 || !image.in_code(place) ||
                     !memory.holds(place, 4) || memory.u32(place) != there)
                     return "the note of okbc's front end names an instruction that is not there";
-                const auto stood = calls ? kSystemCall : kPointerRead | (taken & 0x1f);
+                const auto stood = calls  ? kSystemCall
+                                   : sets ? kPointerSet | (given >> 16 & 0x1f)
+                                          : kPointerRead | (taken & 0x1f);
                 std::memcpy(image.memory.data() + place, &stood, 4);
             }
             range->end = apart;
@@ -398,6 +407,24 @@ std::string take_note(Image& image, std::span<const std::byte> bytes, std::uint6
         image.systems.push_back(system);
     }
     return {};
+}
+
+// An image that holds at one address has no relocations for its own: a word that reads as an
+// address of the image there is taken for one. It stays what it is, the image being nowhere else;
+// what is learned is where functions and the cases of switches are. No two instructions read so,
+// for the second would be 0.
+void find_addresses(Image& image) {
+    std::unordered_set<std::uint64_t> known;
+    for (const auto& each : image.pointers)
+        known.insert(each.at);
+    const Bytes memory{image.memory};
+    for (std::uint64_t at = 0; memory.holds(at, 8); at += 8) {
+        const auto value = memory.u64(at) - image.only_at;
+        if (value >= image.memory.size() || known.contains(at) ||
+            (image.in_code(value) && value % 4))
+            continue;
+        image.pointers.push_back({.at = at, .value = value});
+    }
 }
 
 // A linker that goes round an erratum of a processor moves an instruction out of line: a branch
@@ -429,7 +456,8 @@ void take_back_moved(Image& image) {
 
 }  // namespace
 
-std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool recorded_only) {
+std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool recorded_only,
+                                   std::uint64_t only_at) {
     const Bytes file{bytes};
     okld_why why{};
     okld_info info{};
@@ -459,6 +487,7 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
     auto& image = gathered.image;
     image.digest = digest_of(bytes);
     image.openkal = info.has_requirements != 0;
+    image.only_at = only_at;
 
     std::uint64_t span = 0, not_in_file = 0;
     std::size_t segments = 0;
@@ -613,6 +642,8 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
         return refuse("", 0, why.text);
     if (!gathered.wrong.empty())
         return refuse("T-2", 0, gathered.wrong);
+    if (image.only_at)
+        find_addresses(image);
 
     // Where the functions begin.
     const auto search = std::ranges::find(headers, kFrameSearch, &Header::type);
@@ -692,6 +723,8 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
             described.push_back(spans);
     }
     for (const auto& each : image.pointers) {
+        if (image.only_at)
+            break;  // which of them are is not known
         if (each.import_index != kNone || each.absolute || each.value % 4 ||
             within_recorded(each.value))
             continue;

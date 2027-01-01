@@ -28,11 +28,37 @@ struct File {
     }
 };
 
-constexpr std::uint32_t kLoad = 1, kThreadLocal = 7;  // PT_*
+// The types of segments (PT_*) and how they may be used, the tags of the dynamic section (DT_*),
+// and the sizes of the entries of the tables.
+constexpr std::uint32_t kLoad = 1, kThreadLocal = 7;
+constexpr std::uint32_t kNull = 0, kDynamic = 2, kInterp = 3, kNote = 4, kPhdr = 6,
+                        kFrameSearch = 0x6474e550;
+constexpr std::uint32_t kRead = 4, kWrite = 2, kExecute = 1;
+constexpr std::int64_t kNeeded = 1, kHash = 4, kStrtab = 5, kSymtab = 6, kRela = 7, kRelaSize = 8,
+                       kRelaEntrySize = 9, kStrSize = 10, kSymbolEntrySize = 11, kSharedName = 14,
+                       kVersym = 0x6ffffff0;
+constexpr std::uint32_t kHeaderSize = 56, kSectionSize = 64, kSymbolSize = 24;
+
 struct Segment {
     std::uint32_t type{0}, flags{0};
     std::uint64_t offset{0}, address{0}, file_size{0}, size{0}, align{0};
 };
+
+inline Segment segment_at(const File& file, std::uint64_t at) {
+    return {static_cast<std::uint32_t>(file.get(at, 4)),
+            static_cast<std::uint32_t>(file.get(at + 4, 4)),
+            file.get(at + 8, 8),
+            file.get(at + 16, 8),
+            file.get(at + 32, 8),
+            file.get(at + 40, 8),
+            file.get(at + 48, 8)};
+}
+inline void put_segment(File& file, std::uint64_t at, const Segment& segment) {
+    file.put(at, segment.type, 4), file.put(at + 4, segment.flags, 4),
+        file.put(at + 8, segment.offset, 8), file.put(at + 16, segment.address, 8),
+        file.put(at + 24, segment.address, 8), file.put(at + 32, segment.file_size, 8),
+        file.put(at + 40, segment.size, 8), file.put(at + 48, segment.align, 8);
+}
 
 constexpr std::uint16_t kUndefined = 0,
                         kDefined = 1;  // a section index that is neither: defined where it says

@@ -20,7 +20,7 @@ okbc busybox.oke --with libokrt.okso -o busybox.wasm          # the image and it
 | First | Later |
 |---|---|
 | aarch64 images to WebAssembly (wasm32) | x86-64 images, images as a target |
-| programs of Linux linked with musl, made into images | |
+| programs of Linux linked with musl, with libraries or statically, made into images | |
 
 An image runs by itself under `okrun`, so each half is checked alone: what a front end writes is run, and what a back
 end writes is compared with it.
@@ -34,11 +34,12 @@ with its assembly, and of those in Rust ripgrep, bat, tokei and the tools of uut
 translated whole. What a program and its libraries have for each thread is each thread's own. A library that a program
 opens as it runs (`dlopen`) is an image of its own, translated by itself: 58 extension modules of Python are, and 47
 of Perl, and C++ exceptions pass between such a library and its program. Handlers of signals run also while a program
-computes: an interruption ends a loop of Python.
+computes: an interruption ends a loop of Python. Programs linked statically with musl are translated too: Alpine's
+busybox and apk, and fd, ripgrep, bat, sd, just and uutils as their projects publish them, which lie at one address.
 
 Not there: code that a program writes as it runs. PCRE2 matches without its JIT then, and a callback of Python's
-`ctypes` is refused. A program stops where its C library has no answer: over libokrt 1.0.4 xz, which asks for a handler
-of SIGTSTP, and ripgrep with more than one thread, which waits by an operation of `futex` that the library has not yet.
+`ctypes` is refused. A program stops where its C library has no answer: over libokrt 1.0.4 xz (a handler of SIGTSTP),
+ripgrep linked with libraries and run with threads (`futex`), and static programs of Rust, which 1.0.2 starts.
 
 ## Documents
 

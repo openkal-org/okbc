@@ -414,9 +414,10 @@ struct Graph {
     std::vector<Site> sites;                              // where a call may pass an exception on
 };
 
-// A call that a function ends with does not come back: nothing is after it to come back to.
-bool is_call(const Flow& flow) {
-    return flow.kind == Flow::call || flow.kind == Flow::call_register;
+// A call that a function ends with does not come back: nothing is after it to come back to. So it
+// is with a system call there, which ends the thread or the program.
+bool is_call(std::uint32_t word, const Flow& flow) {
+    return flow.kind == Flow::call || flow.kind == Flow::call_register || word == kSystemCall;
 }
 
 // Instructions of a run that can be put in: more are not the work of an outliner.
@@ -951,16 +952,24 @@ private:
             }
         }
         const auto next = function_at(straight.end);
-        if (next == ir::kNone ||
-            is_call(flow_of(context_.word_at(straight.end - 4), straight.end - 4)))
+        const auto last = context_.word_at(straight.end - 4);
+        if (next == ir::kNone || is_call(last, flow_of(last, straight.end - 4)))
             return false;
         return call(state, found, {next, false}, depth);
     }
 
-    // The instruction that is done before the one at `at`: a run that is called there ends with it,
-    // before it goes back.
+    // The instruction that is done before the one at `at`, but for stores, which write no register:
+    // a run that is called there ends with it, before it goes back.
     std::uint32_t compared_before(std::uint64_t at) const {
-        const auto word = context_.word_at(at - 4);
+        constexpr unsigned kMostStores = 2;
+        auto word = context_.word_at(at - 4);
+        Step spare;
+        for (unsigned i = 0; i < kMostStores && flow_of(word, at - 4).kind == Flow::next; ++i) {
+            const auto& done = step(word, spare);
+            if (done.whole.any() || done.accesses.empty())
+                break;
+            at -= 4, word = context_.word_at(at - 4);
+        }
         const auto flow = flow_of(word, at - 4);
         if (flow.kind != Flow::call)
             return word;
@@ -1182,7 +1191,7 @@ private:
                     if (!node.after.empty()) {
                         for (const auto next : node.after)
                             arrive(next, state);
-                    } else if (!to(node.end, state) && !is_call(flow) &&
+                    } else if (!to(node.end, state) && !is_call(word, flow) &&
                                function_at(node.end) != ir::kNone) {
                         tail(state, found, node.end, 0);
                     }
@@ -1565,8 +1574,9 @@ private:
     std::uint32_t run_on_into(std::uint32_t f) const {
         for (const auto& node : graphs_[f].nodes) {
             const auto last = node.end - 4;
-            const auto flow = flow_of(context_.word_at(last), last);
-            if (node.end == limits_[f] && node.after.empty() &&
+            const auto word = context_.word_at(last);
+            const auto flow = flow_of(word, last);
+            if (node.end == limits_[f] && node.after.empty() && word != kSystemCall &&
                 (flow.kind == Flow::next || flow.kind == Flow::conditional))
                 return function_at(node.end);
         }
@@ -1734,6 +1744,11 @@ private:
 
 std::uint64_t general_used(std::uint32_t word) {
     return general_of(step_of(word));
+}
+
+Uses uses_of(std::uint32_t word) {
+    const auto step = step_of(word);
+    return {step.reads, step.whole};
 }
 
 bool Convention::unconventional(std::uint32_t function) const {

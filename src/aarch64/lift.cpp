@@ -346,7 +346,13 @@ std::vector<bool> leading(const Context& context, std::span<const image::Functio
     };
     for (std::uint32_t f = 0; f < functions.size(); ++f) {
         for (auto at = functions[f].address; at + 4 <= limits[f]; at += 4) {
-            const auto flow = flow_of(context.word_at(at), at);
+            const auto word = context.word_at(at);
+            if (word == kSystemCall)
+                for (const auto& each : context.image.systems)
+                    if (const auto called = context.function_at.find(each.call);
+                        each.call && each.image.holds(at) && called != context.function_at.end())
+                        callers[called->second].push_back(f);
+            const auto flow = flow_of(word, at);
             const bool away = flow.kind == Flow::jump &&
                               (flow.target < functions[f].address || flow.target >= limits[f]);
             if (flow.kind == Flow::call_register || flow.kind == Flow::jump_register)

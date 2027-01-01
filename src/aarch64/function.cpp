@@ -255,8 +255,15 @@ void Lifter::discover() {
                 }
                 continue;
             }
-            if (flow.kind == Flow::next)
+            if (flow.kind == Flow::next) {
+                if (context_.copies && at + 4 < limit && word_of(at) == kSystemCall)
+                    if (const auto called = system_called(at); called && leads({*called, false})) {
+                        entries_.insert(at + 4);
+                        across_[at + 4] = {};
+                        found(at + 4);
+                    }
                 continue;
+            }
             if (flow.kind == Flow::jump && inside(flow.target))
                 found(flow.target);
             if (flow.kind == Flow::conditional) {
@@ -339,6 +346,99 @@ void Lifter::discover() {
         blocks_.emplace(start, std::move(block));
     }
     shared_ = anywhere.size() > 1;
+    find_across();
+}
+
+namespace {
+constexpr unsigned kFlagsHanded = 32;  // the bit of `Registers`
+constexpr std::int64_t kHanded = 768, kVectorsHanded = 256;
+}  // namespace
+
+void Lifter::find_across() {
+    if (across_.empty())
+        return;
+    constexpr Registers kScratch{(std::uint64_t{1} << 19) - 1 | std::uint64_t{1} << 30 |
+                                     std::uint64_t{1} << kFlagsHanded,
+                                 0xffff'00ff};
+    constexpr Registers kArgumentsOfAny{0x1ff, 0xff};
+    // It gives a vector that it writes, or that came from what it calls.
+    const bool calls = std::ranges::any_of(blocks_, [&](const auto& each) {
+        for (auto at = each.second.begin; at < each.second.end; at += 4)
+            if (const auto kind = flow_at(at).kind;
+                kind == Flow::call || kind == Flow::call_register)
+                return true;
+        return false;
+    });
+    const Registers results{3, calls ? 0xf : written_ & 0xf};
+    const auto given = [&](const Target& target) -> Registers {
+        if (const auto* const handed = handed_to(target))
+            return handed->those | kArgumentsOfAny;
+        if (context_.convention && !target.imported &&
+            target.callee < context_.convention->effects.size())
+            return context_.convention->effects[target.callee].wants |
+                   context_.convention->effects[target.callee].takes;
+        return kArgumentsOfAny;
+    };
+    const auto own = handed_ ? handed_->those : Registers{};
+    std::unordered_map<std::uint32_t, Uses> known;
+    // What is read from the instruction at `at` on, given what is from the next.
+    const auto read = [&](std::uint64_t at, Registers behind) -> Registers {
+        const auto word = word_of(at);
+        const auto flow = flow_at(at);
+        const auto of = [&](unsigned reg) {
+            return Registers{reg < 31 ? std::uint64_t{1} << reg : 0, 0};
+        };
+        switch (flow.kind) {
+            case Flow::call:
+                return behind.without(kScratch) | given(target_of(context_, flow.target));
+            case Flow::call_register:
+                return behind.without(kScratch) | kArgumentsOfAny | of(flow.reg);
+            case Flow::leave:
+                return results | own | of(30);
+            case Flow::jump:
+                return inside(flow.target) ? behind
+                                           : given(target_of(context_, flow.target)) | own | of(30);
+            case Flow::jump_register:
+                return behind | kArgumentsOfAny | own | of(30) | of(flow.reg);
+            case Flow::conditional:
+                {
+                    const bool by_flags = word >> 24 == 0x54;
+                    const auto condition =
+                        by_flags ? Registers{std::uint64_t{1} << kFlagsHanded, 0} : of(word & 0x1f);
+                    return behind | condition |
+                           (inside(flow.target)
+                                ? Registers{}
+                                : given(target_of(context_, flow.target)) | own | of(30));
+                }
+            case Flow::stop:
+                return {};
+            default:
+                {
+                    const auto [found, is_new] = known.try_emplace(word);
+                    if (is_new)
+                        found->second = uses_of(word);
+                    return behind.without(found->second.writes) | found->second.reads;
+                }
+        }
+    };
+    std::map<std::uint64_t, Registers> at_begin;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& [start, block] : std::views::reverse(blocks_)) {
+            Registers behind;
+            for (const auto to : block.after)
+                behind |= at_begin[to];
+            if (const auto across = across_.find(block.end); across != across_.end())
+                across->second.those = behind.without(Registers{1, 0}) &
+                                       Registers{kScratch.general, ~std::uint32_t{0}};
+            for (auto at = block.end; at > block.begin;)
+                at -= 4, behind = read(at, behind);
+            if (auto& known_there = at_begin[start]; !(known_there == behind))
+                known_there = behind, changed = true;
+        }
+    }
+    for (auto& [behind, across] : across_)
+        across.moves = across.those.any() ? kHanded : 0;
 }
 
 void Lifter::flags_through() {
@@ -367,6 +467,10 @@ void Lifter::flags_through() {
                 const auto flow = flow_at(at);
                 if (flow.kind == Flow::call || flow.kind == Flow::call_register)
                     out = flow.kind == Flow::call && handed_to(target_of(context_, flow.target))
+                              ? Flags{.what = Flags::packed}
+                              : Flags{};
+                else if (const auto across = across_.find(at + 4); across != across_.end())
+                    out = across->second.those.general >> kFlagsHanded & 1
                               ? Flags{.what = Flags::packed}
                               : Flags{};
                 else if (const auto left = flags_left(word))
@@ -439,11 +543,6 @@ const Handed* Lifter::handed_to(const Target& target) const {
     const auto found = context_.convention->handed.find(target.callee);
     return found == context_.convention->handed.end() ? nullptr : &found->second;
 }
-
-namespace {
-constexpr unsigned kFlagsHanded = 32;  // the bit of `Registers`
-constexpr std::int64_t kHanded = 768, kVectorsHanded = 256;
-}  // namespace
 
 void Lifter::hand(const Registers& those, Value stack, Value link) {
     const auto at = two(Op::sub, stack, i64(kHanded));
@@ -595,14 +694,39 @@ void Lifter::keeping(const std::function<void()>& calls) {
     flags_ = flags;
 }
 
+std::optional<std::uint32_t> Lifter::system_called(std::uint64_t at) const {
+    for (const auto& each : context_.image.systems)
+        if (each.call && each.image.holds(real_of(at)))
+            if (const auto found = context_.function_at.find(each.call);
+                found != context_.function_at.end())
+                return found->second;
+    return std::nullopt;
+}
+
 bool Lifter::call_system() {
-    const auto here = system_here();
-    if (!here || !context_.image.systems[*here].call)
+    const auto called = system_called(now_);
+    if (!called)
         return false;
-    const auto found = context_.function_at.find(context_.image.systems[*here].call);
-    if (found == context_.function_at.end())
-        return false;
-    keeping([&] { call({found->second, false}); });
+    const auto makes = [&] { call({*called, false}); };
+    const auto across = across_.find(now_ + 4);
+    if (across == across_.end() || !across->second.moves) {
+        keeping(makes);
+        if (across != across_.end())
+            flags_ = {};
+        return true;
+    }
+    const auto& [those, moves] = across->second;
+    const auto stack = build_.get(Type::i64, kSp);
+    hand(those, stack, x(30));
+    build_.set(kSp, two(Op::sub, stack, i64(moves)));
+    keeping(makes);
+    build_.set(kSp, stack);
+    if (those.general >> kFlagsHanded & 1) {
+        build_.set(kNzcv, four_bits(flags_));
+        flags_ = {.what = Flags::packed};
+    } else {
+        flags_ = {};
+    }
     return true;
 }
 
@@ -966,8 +1090,10 @@ void Lifter::enter_anew() {
     std::vector<std::pair<std::uint64_t, const Handed*>> handed;
     for (const auto each : entries_) {
         const auto flow = flow_at(each - 4);
-        const auto* those =
-            flow.kind == Flow::call ? handed_to(target_of(context_, flow.target)) : nullptr;
+        const auto across = across_.find(each);
+        const auto* those = flow.kind == Flow::call ? handed_to(target_of(context_, flow.target))
+                            : across != across_.end() && across->second.moves ? &across->second
+                                                                              : nullptr;
         if (those)
             handed.push_back({each, those}), edges.push_back({build_.block(), {}});
         else
@@ -1048,6 +1174,8 @@ bool Lifter::instruction(std::uint32_t word) {
     if (word == 0xd503201f)
         return true;
     watch(word);
+    if (word == kCallsNext)
+        return data_immediate(kLinksNext);
     if ((word & 0xffc00000) == 0xd5000000)
         return system(word);
     if ((word & 0xffe0001f) == 0xd4000001)
@@ -1106,9 +1234,9 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
     const auto onward = [&](bool after_call) -> ir::Block {
         if (block.end < limit_of(block.begin))
             return go_to(block.end);
-        if (context_.function_at.contains(block.end))
+        if (context_.function_at.contains(block.end) && word != kSystemCall)
             return go_to(block.end);  // into the function that follows
-        if (!after_call)
+        if (!after_call && word != kSystemCall)
             fail("the function runs past its end, where no function begins");
         const auto made = build_.block();
         never.push_back(made);

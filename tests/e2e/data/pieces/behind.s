@@ -100,3 +100,36 @@ outlined:
 .section .rodata
 why:
     .asciz "!"
+
+// The same as a compiler writes it in place, which looks at the page between the comparison and the
+// branch; and a call of the instruction behind it, a linker's for a function that is not there:
+// `probed(a)` is a + 6.
+.text
+.p2align 2
+.globl probed
+.type probed, %function
+probed:
+    .cfi_startproc
+    stp x29, x30, [sp, #-32]!
+    .cfi_def_cfa_offset 32
+    .cfi_offset w29, -32
+    .cfi_offset w30, -24
+    sub x9, sp, #3, lsl #12
+    str x19, [sp, #16]
+    .cfi_offset w19, -16
+    mov x29, sp
+    .cfi_def_cfa w29, 32
+1:  sub sp, sp, #1, lsl #12
+    cmp sp, x9
+    str xzr, [sp]
+    b.ne 1b
+    mov x19, x0
+    cbz x0, 2f
+    bl 2f
+2:  add x0, x19, #6
+    mov sp, x29
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+    .cfi_endproc
+.size probed, .-probed

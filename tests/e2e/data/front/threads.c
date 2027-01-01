@@ -37,7 +37,7 @@ int pthread_setspecific(unsigned key, const void* value) {
 }
 // As musl ends a thread: what it has under the keys is handed to their destructors, once more
 // where one of them keeps something again, four times at most.
-static void end_thread(void) {
+void end_thread(void) {
     for (int round = 0; round < 4; ++round) {
         int any = 0;
         for (unsigned key = 0; key < keys; ++key) {
@@ -66,8 +66,8 @@ int run_apart(void (*function)(void*), void* argument) {
     return failed ? failed : kal_task_join(task);
 }
 
-// What the program is to run where it is asked for something: a C library does at a system call, and
-// this is the one that a translation makes for it.
+// What the program is to run where it is asked for something: a C library does at a system call,
+// and this is the one that a translation makes for it.
 static void (*asked_for)(void);
 void on_asked(void (*function)(void)) {
     asked_for = function;
@@ -78,20 +78,25 @@ int getppid(void) {
     return 1;
 }
 
-// `write` is the one system call there is.
+// `write` is the one system call there is, but for those of statics_library.c.
 long write(int fd, const void* bytes, unsigned long count);
+__attribute__((weak, visibility("hidden"))) long answers(long number, const long* given) {
+    return -1;
+}
 int* __errno_location(void);
 long syscall(long number, ...) {
     __builtin_va_list rest;
     __builtin_va_start(rest, number);
-    const long fd = __builtin_va_arg(rest, long);
-    const void* const bytes = __builtin_va_arg(rest, const void*);
-    const unsigned long count = __builtin_va_arg(rest, unsigned long);
+    long given[6];
+    for (int i = 0; i < 6; ++i)
+        given[i] = __builtin_va_arg(rest, long);
     __builtin_va_end(rest);
     if (number == 64)
-        return write((int)fd, bytes, count);
-    *__errno_location() = 38;  // ENOSYS
-    return -1;
+        return write((int)given[0], (const void*)given[1], (unsigned long)given[2]);
+    const long answer = answers(number, given);
+    if (answer == -1)
+        *__errno_location() = 38;  // ENOSYS
+    return answer;
 }
 
 long kal_time_monotonic(void);

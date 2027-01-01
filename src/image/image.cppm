@@ -99,6 +99,7 @@ struct System {
 struct Image {
     std::array<std::uint8_t, 32> digest{};  // SHA-256 of the bytes it was read from
     bool openkal{false};                    // carries the note of the ok format
+    std::uint64_t only_at{0};               // the one address it holds at; 0: it holds at any
     std::vector<std::byte> memory;          // the image as it is loaded at 0, before any relocation
     std::vector<Range> code;                // its executable segments
     std::uint64_t entry{0};                 // 0: none
@@ -131,7 +132,8 @@ std::array<std::uint8_t, 32> digest_of(std::span<const std::byte> bytes);  // SH
 
 // `recorded_only`: whether the image must record its functions (T-1), as one that is translated
 // must; a front end reads a program that records none, to find them itself.
-std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool recorded_only = true);
+std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool recorded_only = true,
+                                   std::uint64_t only_at = 0);
 
 // `program` and the libraries it needs, each read by `read`, as one image (merge.cpp).
 std::expected<Image, Refusal> merge(Image program, std::vector<Image> libraries);
