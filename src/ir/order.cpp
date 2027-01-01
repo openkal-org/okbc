@@ -181,6 +181,7 @@ bool writes_state(Op op) {
         case Op::leave_to:
         case Op::hold:
         case Op::unwind:
+        case Op::hear:
             return true;
         default:
             return false;

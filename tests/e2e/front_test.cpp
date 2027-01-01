@@ -38,11 +38,19 @@ const compiled = new WebAssembly.Module(readFileSync(process.argv[2]));
 const said = JSON.parse(new TextDecoder().decode(WebAssembly.Module.customSections(compiled, "okbc")[0]));
 const pages = Math.ceil(said.end / 65536) + 32;
 const memory = new WebAssembly.Memory({ initial: pages, maximum: 65536, shared: true });
-const okbc = { memory, started: new WebAssembly.Global({ value: "i32" }, 0), room: new WebAssembly.Global({ value: "i32", mutable: true }, 0x7fffffff),
+const main = (is) => new WebAssembly.Global({ value: "i32", mutable: true }, is);
+const okbc = { memory, main: main(1), started: new WebAssembly.Global({ value: "i32" }, 0), room: new WebAssembly.Global({ value: "i32", mutable: true }, 0x7fffffff),
     deeper: () => { throw new Error("no room"); } };
 const kal = {
     kal_stdout: () => 1n,
-    kal_stream_write: (handle, at, length) => { process.stdout.write(new Uint8Array(memory.buffer, Number(at), Number(length)).slice()); return length; },
+    kal_stream_write: (handle, at, length) => {
+        const bytes = Buffer.from(new Uint8Array(memory.buffer, Number(at), Number(length)).slice());
+        // A program that says so is asked for something from now on.
+        if (bytes.toString() === "ask\n") Atomics.store(new Int32Array(memory.buffer), said.asked / 4, 1);
+        else process.stdout.write(bytes);
+        return length;
+    },
+    kal_space_start: () => { throw new Error("a copy was begun"); },
     kal_exit: (status) => { process.stdout.write("exit " + Number(BigInt.asIntN(32, status)) + "\n"); process.exit(0); },
 };
 const stack = BigInt(pages * 65536 - 16);
@@ -63,7 +71,7 @@ let current = 1n;
 Object.assign(kal, {
     kal_task_current: () => current,
     kal_task_start: (entry, argument, out) => {
-        const other = new WebAssembly.Instance(compiled, { kal, okbc: { ...okbc, started: new WebAssembly.Global({ value: "i32" }, 1),
+        const other = new WebAssembly.Instance(compiled, { kal, okbc: { ...okbc, main: main(0), started: new WebAssembly.Global({ value: "i32" }, 1),
             room: new WebAssembly.Global({ value: "i32", mutable: true }, 0x7fffffff) } }).exports;
         current = 2n;
         other["okbc.enter"](entry, argument, 0n, stack - 1048576n, 0x5000n);
@@ -214,7 +222,7 @@ std::string refused_of(const std::vector<std::byte>& image) {
         image.data(), image.size(), nullptr,
         [](const char* name, void*) -> int {
             const std::string_view it{name};
-            constexpr std::array<std::string_view, 21> exported{"okrt_main",
+            constexpr std::array<std::string_view, 23> exported{"okrt_main",
                                                                 "write",
                                                                 "__errno_location",
                                                                 "exit",
@@ -225,6 +233,8 @@ std::string refused_of(const std::vector<std::byte>& image) {
                                                                 "pthread_getspecific",
                                                                 "pthread_setspecific",
                                                                 "syscall",
+                                                                "getppid",
+                                                                "on_asked",
                                                                 "run_apart",
                                                                 "now",
                                                                 "bump",
@@ -323,6 +333,7 @@ std::expected<std::string, std::string> run_over_in(const std::filesystem::path&
                                   "-funwind-tables",
                                   "-Wl,--eh-frame-hdr",
                                   "-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1",
+                                  "-Wa,-I" + source("../jumps"),
                                   "-o",
                                   "over",
                                   source(std::format("{}.c", name)),
@@ -503,6 +514,18 @@ E2E Front__AProgramOfLinux{"Front.AProgramOfLinux", tag{"front"}, [] {
                                               "the program's own\npointers 0\ncalled\n"
                                               "7\n-38\napart\n6\nmoved 42\nticks 1\nforks 0\n"
                                               "exit 7\n")
+                                           << *ran;
+                                   };
+                               "what it is asked for it hears as it computes"_test
+                                   [clang_compiler][lld][node] = [] {
+                                       const auto there = temp_dir();
+                                       const auto ran = run_over_in(there, "told", {});
+                                       expect(fatal(ran.has_value())) << (ran ? "" : ran.error());
+                                       // Another thread hears nothing; a handler returns into the
+                                       // loop, or leaves it; and from one no copy is begun.
+                                       expect(*ran == "another thread 42\ntold 0\ntold 1\n"
+                                                      "computes 42\ntold 2\ntold 3\nholds 9\n"
+                                                      "left by 5\na copy 7\ntold 4\nexit 7\n")
                                            << *ran;
                                    };
                                "what it cannot have of it is refused, and said"_test

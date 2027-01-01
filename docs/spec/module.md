@@ -19,7 +19,9 @@ these words:
 
 | At | |
 |---|---|
-| 120 | a lock under which 16 bytes are changed as one, which WebAssembly has no operation for |
+| 112 | a lock under which 16 bytes are changed as one, which WebAssembly has no operation for |
+| 116 | not 0 while a handler runs at a turn of a loop (M-29) |
+| 120 | the word that says that the program is asked for something (M-29) |
 | 124 | the word that stops the program (M-21) |
 | 32768 … 65535 | the numbers of the images that lie in each part of the memory (M-25) |
 
@@ -119,6 +121,7 @@ seconds, and WebKit not at all while it is in a loop of WebAssembly. A module th
 | | |
 |---|---|
 | M-21 | The module reads the word (`i32`) at the address `stop` of its memory, which the custom section names, at each turn of every loop. Where it is not 0, the instance traps (`unreachable`). The runner writes it to end the program: every instance over that memory which computes traps within one turn, and one that waits in a call of the runner's is the runner's to end. The address is among the first 65536 bytes, where nothing of the image lies, and a runner that gives the memory to another program writes 0 there first. |
+| M-29 | A module made from a program of Linux can be told that the program is asked for something, as by an interruption typed at its terminal. The custom section then names a second word, `asked`, 4 bytes before `stop`, and the module imports a mutable global `okbc.main` (`i32`), which the runner keeps at 1 while the program's main thread runs in the instance, and at 0 otherwise. The runner writes 1 to the word once it has told the program in openkal's way (`kal_process_stop_requested`). The main thread finds it at the next turn of a loop, writes 0, and calls its C library there, which runs the handler the program has for it; a handler may return into the loop or leave it. A loop of a few instructions that calls nothing does not look, but for one that looks at one place of the memory at every turn. What waits in a call of the runner's finds the request by itself. While a handler runs so, `kal_space_start` answers `kal_err_not_supported`. |
 
 ## Calls deeper than a thread
 
@@ -146,6 +149,7 @@ A custom section `okbc` holds JSON:
 | `sha256` | of the image the module was made from, in hexadecimal |
 | `base`, `end`, `entry` | the values of the exports of those names, so that the memory can be made before the module is instantiated |
 | `stop` | the address of the word that stops the program (M-21); a module without it is ended with its worker alone |
+| `asked` | the address of the word that says that the program is asked for something, where the module looks at it (M-29) |
 | `imports` | the names imported as `kal.<name>` |
 | `opens` | true where the program may open libraries (M-28) |
 | `library` | of a library that is opened: the name others need it by, which may be empty; a program does not have the key |

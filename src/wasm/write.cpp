@@ -117,8 +117,9 @@ std::string said(const Layout& layout, const ir::Module& program,
     std::string out = std::format("{{\"format\":1,\"okbc\":\"{}\",\"translation\":{},\"sha256\":\"",
                                   escaped(layout.version), layout.translation);
     out += hexadecimal(layout.digest);
-    out += std::format("\",\"base\":{},\"end\":{},\"entry\":{},\"stop\":{},\"imports\":[",
-                       layout.base, layout.end, layout.entry, kStop);
+    out += std::format("\",\"base\":{},\"end\":{},\"entry\":{},\"stop\":{},{}\"imports\":[",
+                       layout.base, layout.end, layout.entry, kStop,
+                       layout.hears ? std::format("\"asked\":{},", kAsked) : std::string{});
     for (std::size_t i = 0; i < program.imports.size(); ++i)
         out += std::format("{}\"{}\"", i ? "," : "", escaped(program.imports[i].name));
     out += "],\"libraries\":[";
@@ -261,6 +262,44 @@ Code arrive_of(const Crosses& by) {
     get(kElement), code.byte(0x11), code.u(by.internal), code.byte(by.table);
     for (std::uint32_t k = 0; k < Crossing::given; ++k)
         code.byte(0x23), code.u(by.word(ir::word::vectors + k));
+    code.byte(0x0b);
+    return code;
+}
+
+// What `okbc.hear` goes by: the globals, the module's signature and the helper of calls through an
+// address.
+struct Hears {
+    std::uint32_t main{0}, here{0}, type{0}, slot_of{0};
+    std::uint8_t table{0};
+};
+
+// `okbc.hear(sp, at)`: where the program is stopped or asked for something at the head of a loop.
+// Its main thread, where it is asked, calls the function whose address
+// is at `at`; what that leaves for another activation goes through here. Meanwhile no copy of the
+// program is begun: this activation writes no record.
+Code hear_of(const Hears& by) {
+    constexpr std::uint32_t kStack = 0, kAt = 1, kHere = 2;
+    constexpr auto kHearing = static_cast<std::uint8_t>(ir::low::hearing);
+    Code code;
+    code.u(1), code.u(1), code.byte(0x7f);
+    const auto hearing = [&](std::uint8_t is) { code.op({0x41, 0, 0x41, is, 0x36, 2, kHearing}); };
+    code.stops();
+    code.byte(0x23), code.u(by.main), code.op({0x45, 0x04, 0x40, 0x0f, 0x0b});
+    code.op({0x41, 0, 0x41, 0, 0xfe, 0x41, 2, kAsked, 0x45, 0x04, 0x40, 0x0f, 0x0b});
+    hearing(1);
+    code.byte(0x23), code.u(by.here), code.byte(0x22), code.u(kHere);
+    code.byte(0x41), code.s(Crossing::cost), code.byte(0x6b), code.byte(0x24), code.u(by.here);
+    code.op({0x06, 0x40});  // try
+    for (std::uint32_t i = 0; i + 1 < Crossing::arguments; ++i)
+        code.op({0x42, 0});
+    code.byte(0x20), code.u(kStack);
+    code.byte(0x20), code.u(kAt), code.op({0xa7, 0x29, 3, 0});
+    code.byte(0x10), code.u(by.slot_of);
+    code.byte(0x11), code.u(by.type), code.byte(by.table);
+    code.op({0x1a, 0x1a});
+    code.byte(0x19), hearing(0), code.op({0x09, 0, 0x0b});  // catch_all: thrown on
+    hearing(0);
+    code.byte(0x20), code.u(kHere), code.byte(0x24), code.u(by.here);
     code.byte(0x0b);
     return code;
 }
@@ -529,8 +568,12 @@ struct Writing::State {
     bool shares() const {
         return layout.opens || layout.library;
     }
-    std::uint32_t base_global() const {
+    // Whether the program's main thread runs in this instance now, where the module asks it.
+    std::uint32_t main_global() const {
         return layout.library ? kAt + 1 : kAt;
+    }
+    std::uint32_t base_global() const {
+        return main_global() + layout.hears;
     }
     std::uint32_t first_slot() const {
         return base_global() + 3;
@@ -575,6 +618,9 @@ struct Writing::State {
     std::uint32_t run_function() const {
         return after(4);
     }
+    std::uint32_t hear_function() const {
+        return after(4 + (copies() ? 1 + kRecordFunctions : 0));
+    }
 
     // The body of function `f`, lowered, and what is noted of it.
     std::expected<void, ir::Problem> write(std::uint32_t f, const ir::Function& function,
@@ -583,6 +629,7 @@ struct Writing::State {
                               .imports = imports(),
                               .slot_of = imports() + slot_function,
                               .record = after(5),
+                              .hear = hear_function(),
                               .table = table(),
                               .placed = placed()};
         // A body asks for the type of a call through an address: one of the module's signatures,
@@ -600,6 +647,8 @@ struct Writing::State {
         const Shapes shapes{
             .function =
                 [&](std::uint32_t index) {
+                    if (layout.hears && index == hear_function())
+                        return std::pair{2u, 0u};
                     if (index >= after(5)) {
                         const auto shape = record_shape(index - after(5));
                         return std::pair{static_cast<std::uint32_t>(shape.takes.size()),
@@ -855,7 +904,7 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     const auto functions = static_cast<std::uint32_t>(all.functions.size());
     const auto enter = imports + functions, start = enter + 1, hand_on = start + 1,
                continue_at = hand_on + 1;
-    const auto added = 5 + (copies ? 1 + kRecordFunctions : 0) + (shares ? 2 : 0);
+    const auto added = 5 + (copies ? 1 + kRecordFunctions : 0) + layout.hears + (shares ? 2 : 0);
     const auto renew = enter + added - 1;  // behind all others
     const auto arrive = renew - 1, elsewhere = renew - 2;
     const auto deeper_type = state.type_of({{Type::i64}, {}});
@@ -974,6 +1023,12 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         }
     }
 
+    if (layout.hears)
+        bodies.push_back(hear_of({.main = state.main_global(),
+                                  .here = state.here_global(),
+                                  .type = state.type_of(internal),
+                                  .slot_of = imports + state.slot_function,
+                                  .table = state.table()}));
     const Crosses crosses{.first_slot = first_slot,
                           .here = state.here_global(),
                           .asked = state.asked_global(),
@@ -990,7 +1045,7 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     bodies.push_back(std::move(renews));
 
     Code import_section;
-    import_section.u(imports + 3 + (layout.library ? 4 : 0));
+    import_section.u(imports + 3 + layout.hears + (layout.library ? 4 : 0));
     {
         // A library is placed in a memory that has room for it.
         const auto pages = layout.library ? 1 : (layout.end + 65535) / 65536;
@@ -1023,6 +1078,10 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         import_section.name("okbc"), import_section.name("copy");
         import_section.op({0x04, 0x00}), import_section.u(copy_type);
     }
+    if (layout.hears) {
+        import_section.name("okbc"), import_section.name("main");
+        import_section.op({0x03, 0x7f, 0x01});
+    }
 
     Code function_section;
     function_section.u(functions + added);
@@ -1035,6 +1094,8 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         for (std::uint32_t which = 0; which < kRecordFunctions; ++which)
             function_section.u(state.type_of(record_shape(which)));
     }
+    if (layout.hears)
+        function_section.u(state.type_of({{Type::i64, Type::i64}, {}}));
     if (shares)
         function_section.u(crosses.internal), function_section.u(crosses.type);
     function_section.u(state.type_of(renew_shape));

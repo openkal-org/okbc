@@ -187,6 +187,7 @@ struct Context {
     std::vector<std::uint32_t> callee_of_import;
     std::uint32_t first_import{0};
     std::uint32_t clock{ir::kNone};    // the import that gives the time, where the image asks it
+    bool hears{false};                 // some of `Image::systems` has a function to be told
     ir::Signature internal;            // of a function of the image
     ir::Signature external;            // of an import
     std::uint32_t signature_index{0};  // of `internal`, for calls through an address

@@ -1244,6 +1244,11 @@ void Lifter::write(const Block& block) {
         build_.branch(compare(Op::ne, build_.get(Type::i32, told_), i32(0)), route, body);
         build_.open(body);
     }
+    now_ = block.begin;
+    if (const auto here = system_here(); here && context_.image.systems[*here].told &&
+                                         std::ranges::contains(loops_of(block.begin), block.begin))
+        build_.act(Op::hear, Type::none, {build_.get(Type::i64, kSp)},
+                   static_cast<std::int64_t>(context_.base + context_.image.systems[*here].told));
     flags_ = block.flags_in;
     stopped_ = false;
     read_from_memory_ = 0;
@@ -1289,10 +1294,10 @@ ir::Function Lifter::lift() {
     find_resumes();
     discover();
     flags_through();
-    if (!resumes_.empty() || !entries_.empty()) {
+    if (context_.hears || !resumes_.empty() || !entries_.empty())
         find_loops();
+    if (!resumes_.empty() || !entries_.empty())
         find_routes();
-    }
     build_.read_from(context_.base + function_.address);
     for (auto& [start, block] : blocks_)
         block.at = build_.block();

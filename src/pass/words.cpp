@@ -26,7 +26,7 @@ std::uint32_t place_of(std::int64_t word) {
 
 void through(Held& held, const Node& node) {
     if (node.it.op == ir::Op::call || node.it.op == ir::Op::call_indirect ||
-        node.it.op == ir::Op::leave_to)
+        node.it.op == ir::Op::leave_to || node.it.op == ir::Op::hear)
         held.fill(ir::kNone);
     if (node.it.op != ir::Op::slot_get && node.it.op != ir::Op::slot_set)
         return;

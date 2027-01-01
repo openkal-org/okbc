@@ -37,6 +37,7 @@ bool has_effect(Op op) {
         case Op::leave_to:
         case Op::hold:
         case Op::unwind:
+        case Op::hear:
             return true;
         default:
             return false;
@@ -1040,6 +1041,8 @@ std::expected<void, ir::Problem> prepare(ir::Function& function, const ir::Modul
         simplify(function, program);
         bound_ways(function);
     }
+    if (settle_loops(function))
+        tidy(function);  // the stack pointer may have gone round for that alone
     return checked(function, program, "simplifying");
 }
 

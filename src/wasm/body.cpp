@@ -1150,7 +1150,9 @@ private:
     void tree(Block x) {
         if (header_[x]) {
             open(0x03, {Frame::loop, x});
-            code_.stops();
+            if (!std::ranges::contains(f_.instructions_of(f_.blocks[x]), Op::hear,
+                                       &ir::Instruction::op))
+                code_.stops();
             steps_.push_back({Step::close});
         }
         for (const Block child : children_[x]) {
@@ -1678,6 +1680,14 @@ void Writer::operation(const ir::Instruction& each) {
         case Op::leave_to:
             all();
             code_.op({0x08, 0x00});  // throw
+            break;
+        case Op::hear:
+            static_assert(ir::low::asked + 4 == ir::low::stop);  // both, in one
+            code_.op({0x41, 0, 0x29, 3, kAsked, 0x50, 0x45, 0x04, 0x40});
+            value(operands[0]);
+            code_.address_wide(static_cast<std::uint64_t>(each.immediate), indices_.placed);
+            code_.byte(0x10), code_.u(indices_.hear);
+            code_.byte(0x0b);
             break;
         case Op::hold:
             {

@@ -854,6 +854,8 @@ struct Runner {
                     case Op::slot_set:
                         slot(each.immediate) = values[operands[0]];
                         break;
+                    case Op::hear:
+                        break;  // nobody asks a program for anything here
                     case Op::hold:
                         break;  // what a record would hold: there is one only where a copy is begun
                     case Op::held:

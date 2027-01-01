@@ -146,6 +146,7 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(Op::count_)> kOp
     "hold",
     "held",
     "unwind",
+    "hear",
 };
 static_assert(!kOps.back().empty(), "every operation has a name");
 
@@ -187,6 +188,7 @@ bool has_result(Op op) {
         case Op::leave_to:
         case Op::hold:
         case Op::unwind:
+        case Op::hear:
             return false;
         default:
             return true;
@@ -223,6 +225,7 @@ bool is_pure(Op op) {
         case Op::hold:
         case Op::held:
         case Op::unwind:
+        case Op::hear:
             return false;
         default:
             return true;

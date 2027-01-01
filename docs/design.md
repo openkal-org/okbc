@@ -313,6 +313,15 @@ the time with it over the time without:
 Counting the turns in a local and reading the word at every 65,536th was tried: as fast in Firefox, and up to 1.69 times
 the time in WebKit. The module of clangd is 3.9 % larger with the checks.
 
+A C library over openkal runs the handlers of signals where the program calls it, so a loop that calls nothing would
+never hear that its program is asked to end: an interruption typed while Python computes. A module made from a program of
+Linux therefore looks at a second word beside the first, both by one load, and calls its C library at the head of the
+loop (M-29). With a call there an engine keeps what the loop has in registers for it, which makes loops of a few
+instructions up to 2.4 times as slow; they look at the first word alone, as do all loops of the C library itself, whose
+state may be half made. What is left are loops with another loop or a call inside, and those that read one place of the
+memory at every turn, which is what waits to be told: `while (!stop) ++n;`. Of the loops in the table, sorting by
+insertion takes 18 % longer in WebKit than with the first word alone, and no other more than 8 % in any of the three.
+
 ## Leaving from the middle
 
 `setjmp` and `longjmp`, C++ exceptions, thread exit and a walk of the stack leave activations or come back into one.

@@ -66,6 +66,18 @@ int run_apart(void (*function)(void*), void* argument) {
     return failed ? failed : kal_task_join(task);
 }
 
+// What the program is to run where it is asked for something: a C library does at a system call, and
+// this is the one that a translation makes for it.
+static void (*asked_for)(void);
+void on_asked(void (*function)(void)) {
+    asked_for = function;
+}
+int getppid(void) {
+    if (asked_for)
+        asked_for();
+    return 1;
+}
+
 // `write` is the one system call there is.
 long write(int fd, const void* bytes, unsigned long count);
 int* __errno_location(void);

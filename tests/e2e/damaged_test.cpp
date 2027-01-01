@@ -1,7 +1,8 @@
 // Images are somebody else's bytes. What reads them is held to damaged ones: a small image of its
 // own, one the front end makes and the library that one needs, changed at random from fixed
 // beginnings, several thousand times over. Each gives either a refusal or what was asked for: no
-// fault, no loop without an end, not much memory. OKBC_DAMAGE names one beginning to run alone.
+// fault, no loop without an end, not much memory. OKBC_DAMAGE names one beginning to run alone,
+// or some of them: FIRST-PAST.
 import std;
 import mcpplibs.mtest;
 import mcpplibs.mtest.e2e;
@@ -122,11 +123,14 @@ std::string front_made(const std::expected<okbc::front::Image, okbc::front::Prob
 
 void hold(std::string_view what, const Bytes& whole, std::uint64_t beginnings, const Read& read) {
     const auto places = read_by(whole);
-    const char* const only = std::getenv("OKBC_DAMAGE");
     std::uint64_t first = 0, past = beginnings;
-    if (only) {
-        std::from_chars(only, only + std::string_view{only}.size(), first);
+    if (const char* const some = std::getenv("OKBC_DAMAGE")) {  // one of them, or FIRST-PAST
+        const std::string_view text{some};
+        const auto* const end = text.data() + text.size();
+        const auto read_to = std::from_chars(text.data(), end, first).ptr;
         past = first + 1;
+        if (read_to != end)
+            std::from_chars(read_to + 1, end, past);
     }
     // A reading that does not end says which it was, and ends the test.
     using Clock = std::chrono::steady_clock;
@@ -145,7 +149,12 @@ void hold(std::string_view what, const Bytes& whole, std::uint64_t beginnings, c
     for (auto beginning = first; beginning < past; ++beginning) {
         const auto file = damaged(whole, places, beginning);
         reading = beginning, since = Clock::now();
-        const auto why = read(file);
+        std::string why;
+        try {
+            why = read(file);
+        } catch (const std::exception& thrown) {
+            why = std::format("an exception: {}", thrown.what());
+        }
         expect(fatal(why.empty())) << what << ", beginning " << beginning << ": " << why;
         expect(fatal(Clock::now() - since.load() < std::chrono::seconds{10}))
             << what << ", beginning " << beginning << " took too long";

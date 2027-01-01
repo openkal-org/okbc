@@ -175,7 +175,8 @@ std::expected<Image, Refusal> merge(Image whole, std::vector<Image> libraries) {
             whole.names.try_emplace(address + shift, name);
         for (auto each : library.systems) {
             each.image.begin += shift, each.image.end += shift;
-            for (auto* address : {&each.find, &each.leave, &each.own, &each.named})
+            for (auto* address :
+                 {&each.find, &each.leave, &each.own, &each.named, &each.call, &each.told})
                 *address += *address ? shift : 0;
             whole.systems.push_back(each);
         }

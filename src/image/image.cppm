@@ -91,6 +91,9 @@ struct System {
     std::uint64_t call{0};   // makes a system call: x0 … x5, and its number in x8
     // The thread pointer its code reads is the beginning of the area.
     bool pointed{false};
+    // Where the address is of a function that hears what the program is asked for: one of the C
+    // library's, which runs the handlers of signals as it is called.
+    std::uint64_t told{0};
 };
 
 struct Image {

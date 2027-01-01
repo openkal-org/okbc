@@ -46,7 +46,7 @@ them is taken as well, for a test.
 A program of a system has things of it by its own instructions that an image does not have: the thread pointer and the
 storage of its threads, and system calls. The front end writes functions in their place, and a note that says where
 they are. A loader knows nothing of the note and passes it over: the image runs by itself. Its owner is `okbc`, its
-type 1, and it holds nine numbers of 64 bits, the first eight addresses or 0:
+type 1, and it holds ten numbers of 64 bits, addresses or 0 but for `pointer`:
 
 | | |
 |---|---|
@@ -59,6 +59,7 @@ type 1, and it holds nine numbers of 64 bits, the first eight addresses or 0:
 | places | from here to `end`, five instructions for each that was replaced |
 | end | |
 | pointer | 1 where the thread pointer that the image reads is the beginning of the area |
+| told | a word that holds the address of a function of the C library (`getppid`) at whose call handlers of signals run: a translation calls it where the program is asked for something as it computes ([module.md](module.md), M-29) |
 
 An instruction that was replaced is a branch to its five. The third of them is `mov xN, x0` where the thread pointer was
 read into `xN`, and `nop` where a system call was made; the fifth is a branch to what follows the instruction. A

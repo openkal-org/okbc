@@ -368,6 +368,8 @@ private:
                            : "a record's address, and an i64 or a vector";
             case Op::unwind:
                 return takes(1) && nothing() && type_at(0) == Type::i64 ? "" : "an address";
+            case Op::hear:
+                return takes(1) && nothing() && type_at(0) == Type::i64 ? "" : "a stack pointer";
             case Op::resumed:
                 return takes(0) && result() && each.type == Type::i32 ? "" : "an i32";
             case Op::caught:

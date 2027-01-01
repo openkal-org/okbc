@@ -339,7 +339,7 @@ std::uint32_t import_of(Gathered& gathered, std::string_view name, std::string_v
 // with it, or nothing.
 std::string take_note(Image& image, std::span<const std::byte> bytes, std::uint64_t at,
                       std::uint64_t size) {
-    constexpr std::uint64_t kHead = 12, kOwner = 8, kNumbers = 9, kPlaceWords = 5;
+    constexpr std::uint64_t kHead = 12, kOwner = 8, kNumbers = 10, kPlaceWords = 5;
     constexpr std::uint32_t kPointerRead = 0xd53bd040, kTaken = 0xaa0003e0;   // mrs; mov xN, x0
     constexpr std::uint32_t kSystemCall = 0xd4000001, kNothing = 0xd503201f;  // svc #0; nop
     const Bytes file{bytes}, memory{image.memory};
@@ -361,10 +361,15 @@ std::string take_note(Image& image, std::span<const std::byte> bytes, std::uint6
                       .own = number(2),
                       .named = number(3),
                       .call = number(4),
-                      .pointed = number(8) != 0};
+                      .pointed = number(8) != 0,
+                      .told = number(9)};
+        if (system.told % 8 || !memory.holds(system.told, 8))
+            return "the note of okbc's front end names a word where none is";
         for (const auto each : {system.find, system.leave, system.own, system.named, system.call})
             if (each && (!image.in_code(each) || each % 4))
                 return "the note of okbc's front end names a function where no code is";
+        if (!system.find && (system.leave || system.own || system.pointed))
+            return "the note of okbc's front end has no function that finds a thread's variables";
         const auto apart = number(5), places = number(6), last = number(7);
         if (last) {
             const auto range = std::ranges::find_if(image.code, [&](const Range& each) {

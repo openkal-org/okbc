@@ -131,9 +131,9 @@ void missing(Code& code, std::uint64_t errno_location) {
         code.word(0xd4200000);
 }
 
-// The note of what stands for the system: its head, its owner's name, eight addresses and whether
-// the thread pointer is the image's own.
-constexpr std::uint64_t kSystemNote = 12 + 8 + 9 * 8;
+// The note of what stands for the system: its head, its owner's name, eight addresses, whether the
+// thread pointer is the image's own, and one address more.
+constexpr std::uint64_t kSystemNote = 12 + 8 + 10 * 8;
 
 // The name under which a library has what musl has under two, `name` being the second of them.
 std::string_view first_name(std::string_view name) {
@@ -489,9 +489,11 @@ std::expected<Image, Problem> make(const Request& request) {
     words += system.has_area;
     for (std::size_t k = 0; k < kSystemNames.size(); ++k) {
         const bool is_of_threads = k < kOfThreads;
-        if (is_of_threads ? !system.has_area : system.calls.empty())
-            continue;
         const auto name = kSystemNames[k];
+        if (k == kTold      ? !exported.contains(std::string{name})
+            : is_of_threads ? !system.has_area
+                            : system.calls.empty())
+            continue;
         if (!exported.contains(std::string{name}) && !name.starts_with("kal_"))
             return wrong(std::format("no library given has {}, by which {}", name,
                                      is_of_threads ? "a thread's variables are kept"
@@ -597,7 +599,8 @@ std::expected<Image, Problem> make(const Request& request) {
     const std::uint64_t total_functions = original.size() + own_functions;
     const std::uint64_t frames_size = 20 + total_functions * 20 + 4;
     const std::uint64_t table_size = 12 + total_functions * 8;
-    const std::uint64_t note_size = 12 + 8 + 16 + (system.any() ? kSystemNote : 0);
+    const bool has_note = system.any() || system_named[kTold];
+    const std::uint64_t note_size = 12 + 8 + 16 + (has_note ? kSystemNote : 0);
     std::uint64_t size = headers_size;
     const auto place = [&](std::uint64_t length) {
         size = round(size, 8);
@@ -672,7 +675,7 @@ std::expected<Image, Problem> make(const Request& request) {
     }
     system_words.once = word_at(once_word);
     for (std::size_t k = 0; k < kSystemNames.size(); ++k)
-        system_words.functions[k] = word_at(system_named[k]);
+        system_words.functions[k] = system_named[k] ? word_at(system_named[k]) : 0;
     const auto system_code = write_system(code, system, system_words);
     std::vector<std::uint64_t> taken;  // the instructions in whose place there is a branch
     for (const auto& each : system.reads)
@@ -715,14 +718,14 @@ std::expected<Image, Problem> make(const Request& request) {
     tables.put(1, 4), tables.put(1, 4),
         tables.put(0, 8);  // version 1.1 of the format, no interface of its own
     // Where the functions that stand for the system are, for a translation (docs/spec/images.md).
-    if (system.any()) {
+    if (has_note) {
         tables.put(5, 4), tables.put(kSystemNote - 20, 4), tables.put(1, 4);
         for (const char each : std::string_view{"okbc\0\0\0\0", 8})
             tables.put(static_cast<std::uint8_t>(each), 1);
         for (const auto each :
              {system_code.find, system_code.leave, system_code.own, system_code.named,
               system_code.call, system_code.apart, system_code.places, system_code.end,
-              std::uint64_t{system.own_pointer}})
+              std::uint64_t{system.own_pointer}, system_words.functions[kTold]})
             tables.put(each, 8);
     }
 

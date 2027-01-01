@@ -94,6 +94,7 @@ Vectors are 16 bytes, read in lanes of 1, 2, 4 or 8 bytes.
 | `crc` `(%c, %v)` | the reflected CRC of `%c` by the polynomial given, over the lowest bytes of `%v` |
 | `protect` `leave.to` `resumed` `caught` | see below |
 | `hold` `held` `unwind` | see below |
+| `hear` `(%sp)` | at the head of a loop: where the program is asked for something, the function is called whose address is at the address the instruction names, its stack ending at `%sp` ([module.md](module.md), M-29) |
 
 A block ends with `jump`, `branch %c then, else`, `choose %n edge, …` (the last edge where *n* names none), `give`
 or `trap`.

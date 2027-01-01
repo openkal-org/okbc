@@ -88,16 +88,19 @@ struct Program {
 std::expected<System, std::string> system_of(const Program& program);
 
 // The names the functions below go by: the first six where there are variables of threads, the
-// last two where there are system calls.
-constexpr std::array<std::string_view, 8> kSystemNames{"pthread_once",
+// next two where there are system calls. The last is called by a translation, where the program is
+// asked for something as it computes: a C library runs the handlers of signals at a system call,
+// and this is one that does nothing else.
+constexpr std::array<std::string_view, 9> kSystemNames{"pthread_once",
                                                        "pthread_key_create",
                                                        "pthread_getspecific",
                                                        "pthread_setspecific",
                                                        "kal_alloc",
                                                        "kal_free",
                                                        "syscall",
-                                                       "__errno_location"};
-constexpr std::size_t kOfThreads = 6;
+                                                       "__errno_location",
+                                                       "getppid"};
+constexpr std::size_t kOfThreads = 6, kTold = 8;
 
 // Where the words lie that the functions go by.
 struct SystemWords {

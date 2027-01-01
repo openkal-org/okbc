@@ -7,7 +7,8 @@ import :features;
 
 namespace okbc::wasm {
 
-inline constexpr std::uint8_t kStop = static_cast<std::uint8_t>(ir::low::stop);
+inline constexpr std::uint8_t kStop = static_cast<std::uint8_t>(ir::low::stop),
+                              kAsked = static_cast<std::uint8_t>(ir::low::asked);
 
 class Code {
 public:
@@ -90,6 +91,7 @@ struct Indices {
     std::uint32_t imports{0};     // functions imported
     std::uint32_t slot_of{0};     // the function that gives the table's element for an address
     std::uint32_t record{0};      // the first of those that write a record (`record_index`)
+    std::uint32_t hear{0};        // what is called where the program is asked for something
     std::uint8_t table{0};        // of the functions a call through an address goes to
     // The global that says where the image is placed; none for one that is where it says.
     std::optional<std::uint32_t> placed;

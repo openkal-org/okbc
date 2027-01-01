@@ -24,6 +24,12 @@ void simplify(ir::Function& function, const ir::Module& program);
 // Parameters that get one value and what nothing uses, out; nothing else.
 void tidy(ir::Function& function);
 
+// The loops in which the program does not hear that it is asked for something (`Op::hear`): those
+// of a few instructions, in which the question costs as much as the work. One with another loop or
+// a call in it hears, and so does one that looks at one place of the memory at every turn, as what
+// goes on until it is told does. Whether one was found.
+bool settle_loops(ir::Function& function);
+
 // Writes of a task's vector words with what they hold already, out.
 void skip_held(ir::Function& function);
 

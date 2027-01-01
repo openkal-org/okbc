@@ -33,7 +33,8 @@ gzip, bzip2, zstd, file, diff, patch, bison, flex with m4 as its child, make, le
 with its assembly, and of those in Rust ripgrep, bat, tokei and the tools of uutils. clangd, and clang 23, are
 translated whole. What a program and its libraries have for each thread is each thread's own. A library that a program
 opens as it runs (`dlopen`) is an image of its own, translated by itself: 58 extension modules of Python are, and 47
-of Perl, and C++ exceptions pass between such a library and its program.
+of Perl, and C++ exceptions pass between such a library and its program. Handlers of signals run also while a program
+computes: an interruption ends a loop of Python.
 
 Not there: code that a program writes as it runs. PCRE2 matches without its JIT then, and a callback of Python's
 `ctypes` is refused. A program stops where its C library has no answer: over libokrt 1.0.4 xz, which asks for a handler

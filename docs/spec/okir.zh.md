@@ -86,6 +86,7 @@ okbc 从一处读入、向另一处写出之间的程序形式。它是内部形
 | `crc` `(%c, %v)` | 按给定多项式，由 `%c` 对 `%v` 的低位字节做反射 CRC |
 | `protect` `leave.to` `resumed` `caught` | 见下 |
 | `hold` `held` `unwind` | 见下 |
+| `hear` `(%sp)` | 位于循环开头：有人对程序提出请求时，调用其地址存于指令所给位置的函数，栈止于 `%sp`（[module.zh.md](module.zh.md)，M-29） |
 
 块以 `jump`、`branch %c then, else`、`choose %n edge, …`（*n* 不指向任何一条时取最后一条）、`give` 或 `trap` 结尾。
 

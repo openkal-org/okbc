@@ -38,6 +38,8 @@ ir::Signature external_signature() {
     return {std::vector<Type>(kArguments, Type::i64), {Type::i64}};
 }
 
+constexpr std::int64_t kNotSupported = 7;  // kal_err_not_supported
+
 // An import reached through an address: a function of the module's signature that calls it. A
 // library's own memory functions are wasm's instead, and the call that begins a copy of the
 // program, where none is to be, is refused here.
@@ -49,7 +51,7 @@ ir::Function thunk(const std::string& name, std::string_view imported, std::uint
     if (own && (imported == "memcpy" || imported == "memmove")) {
         build.act(ir::Op::memory_copy, Type::none, {at(0), at(1), at(2)});
     } else if (own && imported == "kal_space_start") {
-        result = build.constant(Type::i64, 7);  // kal_err_not_supported
+        result = build.constant(Type::i64, kNotSupported);
     } else if (own && imported == "memset") {
         const auto byte = build.make(ir::Op::trunc, Type::i32, {at(1)});
         build.act(ir::Op::memory_fill, Type::none, {at(0), byte, at(2)});
@@ -96,7 +98,10 @@ constexpr std::int64_t bytes = 96;
 // `kal_space_start`: the call leaves every activation, each writing its record, and `okbc.enter`
 // asks the runner for the copy below them. Made anew from the last record, it gives what the runner
 // gave, or goes where the copy's beginning left for (M-20).
-ir::Function begins_copy(const std::string& name, std::uint64_t address) {
+//
+// While the program hears what it is asked for (`Op::hear`) there is none: that activation writes
+// no record.
+ir::Function begins_copy(const std::string& name, std::uint64_t address, bool hears) {
     ir::Builder build{name, internal_signature()};
     const auto at = [&](std::uint32_t i) { return build.parameter(0, i); };
     const auto wide = [&](std::int64_t value) { return build.constant(Type::i64, value); };
@@ -128,6 +133,15 @@ ir::Function begins_copy(const std::string& name, std::uint64_t address) {
     build.give(results);
 
     build.open(called);
+    if (hears) {
+        const auto refused = build.block(), begins = build.block();
+        build.branch(build.make(ir::Op::load, Type::i32, {wide(0)}, ir::low::hearing, 4), refused,
+                     begins);
+        build.open(refused);
+        const std::array<ir::Value, 2> none{wide(kNotSupported), at(1)};
+        build.give(none);
+        build.open(begins);
+    }
     const auto block =
         two(ir::Op::sub,
             two(ir::Op::bit_and, two(ir::Op::sub, at(kArguments), wide(128)), wide(-16)),
@@ -464,6 +478,10 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
                               "the function that finds a thread's variables is not recorded");
             context.area_found_by[found->second] = i;
         }
+    for (const auto& each : image.systems)
+        if (each.told && !context.pointer_at.contains(each.told))
+            return refuse("T-8", each.told, "the word that names a function holds no address");
+    context.hears = std::ranges::any_of(image.systems, &image::System::told);
     if (image.systems.size() > ir::word::most - ir::word::areas)
         return refuse("T-8", 0, "more libraries have variables of threads than can be told apart");
     context.callee_of_import.assign(image.imports.size(), ir::kNone);
@@ -670,11 +688,12 @@ Read Lifting::function(std::uint32_t at, std::uint64_t free) const {
         const auto k = at - count;
         const auto& imported = state_->image.imports[state_->function_imports[k]];
         const bool own = answered_here(state_->image, context.binds, imported.name);
-        out.function = state_->copy == k
-                           ? begins_copy(state_->declared.functions[at].name,
-                                         state_->import_address[state_->function_imports[k]])
-                           : thunk(state_->declared.functions[at].name, imported.name,
-                                   context.first_import + k, own);
+        out.function =
+            state_->copy == k
+                ? begins_copy(state_->declared.functions[at].name,
+                              state_->import_address[state_->function_imports[k]], context.hears)
+                : thunk(state_->declared.functions[at].name, imported.name,
+                        context.first_import + k, own);
         return out;
     }
     const auto& named = state_->functions[at];
