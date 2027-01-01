@@ -183,6 +183,24 @@ Opening a library that the worker has compiled takes 0.2 to 0.6 ms in Node. Pyth
 extension modules, each translated by itself, begins and imports ten of them in 190 ms the first time and in 67 to 90 ms
 later.
 
+## Code that a program writes
+
+A program may write code as it runs: an entry for each callback, as libffi does, or what a regular expression or a
+function of a script compiles to. It is there only then, and is translated then, where the program first goes to it
+([spec/module.md](spec/module.md), M-30 to M-33). Who runs the program gives okbc the bytes and the address, and a module
+comes back that is a library of a kind: it has an instance for each thread, is called through the table of the images, and
+calls through it.
+
+- What is translated is what the address leads to, and no more: a compiler that writes code keeps much of it that is
+  never gone to, and other things among it. So nothing has to say where its functions are.
+- It follows less than in an image, for nothing is known of who else goes there. A jump through a register whose places
+  are not seen goes on at the address as to another function, with the registers handed on in the memory. It is slower
+  than a jump and as right, where the rest is a part of the same function.
+- A module of it has no data and no map of its addresses, which are few: they are compared one by one, halved each time.
+
+A module of a small function takes 1 ms to make and has 3.5 KB, most of it what every module has. What is not there yet:
+code that is changed after it was run, where nobody publishes it again.
+
 ## One output
 
 The output depends on the image and the options only: the same bytes whichever compiler built okbc, whatever it
@@ -580,5 +598,6 @@ Signals are what the C library under the program makes of openkal: a program hea
 ends and its own alarms. A signal to another thread does not end what that thread waits in, and so neither does
 `pthread_cancel`.
 
-A program that writes machine code as it runs is not translated: the code is not there to be read. Neither is an image
-that does not keep what [spec/images.md](spec/images.md) asks for. Instructions of SVE, SME and MTE trap.
+Code that a program writes as it runs is translated where its runner asks for it, and where the program has the memory of
+openkal (`kal_exec_alloc`, `kal_exec_publish`); the C library under programs of Linux does not give such memory yet. An
+image that does not keep what [spec/images.md](spec/images.md) asks for is not translated. Instructions of SVE, SME and MTE trap.

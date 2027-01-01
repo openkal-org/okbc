@@ -23,8 +23,8 @@ Refusal wrong(const ir::Problem& problem, std::uint64_t base) {
 struct Part {
     bool library{false};  // it comes to a program that runs, having no beginning of its own
     bool opens{false};    // a program that others come to: it asks the loader for them, needs some
-                        // that were not given, or writes code as it runs
-    bool binds{false};  // the names of others are bound as it is loaded
+                          // that were not given, or writes code as it runs
+    bool binds{false};    // the names of others are bound as it is loaded
 };
 Part part_of(const image::Image& image, const Request& request) {
     if (request.written)
