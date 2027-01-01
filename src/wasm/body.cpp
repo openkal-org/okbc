@@ -102,7 +102,9 @@ public:
                 code_.byte(0x0b);
             }
         } else {  // loop { try { the body } catch { come back into it, or throw on } }
-            code_.op({0x03, 0x40, 0x06, 0x40});
+            code_.op({0x03, 0x40});
+            code_.stops();
+            code_.op({0x06, 0x40});
             blocks();
             code_.byte(0x00);
             handler();
@@ -1129,6 +1131,7 @@ private:
     void tree(Block x) {
         if (header_[x]) {
             open(0x03, {Frame::loop, x});
+            code_.stops();
             steps_.push_back({Step::close});
         }
         for (const Block child : children_[x]) {

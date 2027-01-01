@@ -118,6 +118,14 @@ int make_image(const cmdline::ParsedArgs& asked, const std::string& file,
     return write_output(std::string(asked.value("output").value_or(file + ".oke")), given.output);
 }
 
+// Whether the bytes begin as an ELF file does; an archive of images (.okb) does not.
+bool is_elf(std::span<const std::byte> bytes) {
+    constexpr std::string_view kMagic = "\x7f"
+                                        "ELF";
+    return bytes.size() > kMagic.size() &&
+           std::memcmp(bytes.data(), kMagic.data(), kMagic.size()) == 0;
+}
+
 int translate(const cmdline::ParsedArgs& asked) {
     const auto file = std::string(asked.positional(0));
     const auto to = asked.value("to").value_or("wasm");
@@ -142,6 +150,16 @@ int translate(const cmdline::ParsedArgs& asked) {
     if (!libraries)
         return 1;
     request.needed = libraries->list.data(), request.needed_count = libraries->list.size();
+    if (asked.is_flag_set("key")) {
+        if (!is_elf(*bytes)) {
+            std::println(std::cerr, "okbc: {} is not an image", file);
+            return 1;
+        }
+        std::array<char, OKBC_KEY_SIZE> key{};
+        okbc_key(&request, key.data());
+        std::println("{}", key.data());
+        return 0;
+    }
     for (const auto& feature : asked.option_or_empty("feature").values) {
         if (feature == "relaxed-simd")
             request.features |= OKBC_RELAXED_SIMD;
@@ -234,6 +252,8 @@ int main(int argc, char* argv[]) {
         .option(cmdline::Option("places").help(
             "list also the places that trap because only an absent extension reaches them"))
         .option(cmdline::Option("progress").help("show how much of the work is done, in percent"))
+        .option(cmdline::Option("key").help(
+            "print the name a cache keeps the module under, and translate nothing"))
         .option(cmdline::Option("quiet").help("say nothing where the output is written"))
         .option(cmdline::Option("feature")
                     .takes_value()

@@ -6,6 +6,12 @@ import openkal.ld;
 
 namespace okbc::image {
 
+std::array<std::uint8_t, 32> digest_of(std::span<const std::byte> bytes) {
+    std::array<std::uint8_t, 32> out{};
+    okld_sha256(bytes.data(), bytes.size(), out.data());
+    return out;
+}
+
 namespace {
 
 // Little-endian numbers out of bytes, nothing past their end.
@@ -349,7 +355,7 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
 
     Gathered gathered;
     auto& image = gathered.image;
-    okld_sha256(bytes.data(), bytes.size(), image.digest.data());
+    image.digest = digest_of(bytes);
     image.openkal = info.has_requirements != 0;
 
     std::uint64_t span = 0, not_in_file = 0;

@@ -16,6 +16,11 @@ The module writes its data and its relocated pointers into memory as it is insta
 second instance over the same memory is told by the global `okbc.started` (imported, `i32`; not 0: the memory is
 already filled).
 
+An instance can be used again once nothing runs in it: for a task over the same memory, or, where the memory was
+cleared, for the program from its beginning. The runner calls `okbc.renew(first: i32)` before it enters it: the
+instance is then as a new one, and where `first` is not 0 the module's data was written into the memory again. That
+costs a fraction of a second instantiation, whose time grows with the number of functions.
+
 The initialisers and finalisers of the image are not run by the module. The runner reads them from the dynamic section
 at `okbc.base` (M-2) and enters each with `okbc.enter`: the initialisers before the entry, the finalisers after it, as
 a loader does.
@@ -65,6 +70,15 @@ defines is imported (M-5).
 | M-14 | An exception that leaves `okbc.enter` or an export means that the program went to where no activation can be come back into, or made anew (M-20): the runner ends it. |
 | M-20 | An image that imports `kal_space_start` can begin a copy of itself, on whose engine stack none of the caller's activations are. The call that begins one therefore leaves every activation as an exception of the module's second tag, `(i64)`, and each function beneath which a copy may be begun writes, as that passes, a record of what it holds below the program's stack pointer. `okbc.enter`, or the export that was called, catches it, asks the runner for the copy, and makes the activations anew from the records, the outermost first, each going on behind the call it was in, with what the runner gave. The copy begins at the address the program has of `kal_space_start`, which `okbc.enter` takes for itself: it calls what the program named, and where that leaves for a caller (`longjmp`), the activations up to that one are made anew and the jump is made from above it. A runner does nothing for it: it begins the copy as it begins a task (M-11), over the copy of the memory, with `okbc.started` not 0 and the caller's thread register (M-19). The records need that much memory free below the stack pointer of the call: for each function on the way, at most 8 bytes for each register a call keeps and 24 more. A copy begun by a copy before it has left for a caller does not have those callers. A module translated to make no copies answers `kal_space_start` itself with `kal_err_not_supported` and never calls the runner's. |
 
+## Stopping a program that computes
+
+Engines differ in whether a worker that is told to end stops computing: Firefox stops it at once, Chromium after two
+seconds, and WebKit not at all while it is in a loop of WebAssembly. A module therefore looks by itself.
+
+| | |
+|---|---|
+| M-21 | The module reads the word (`i32`) at the address `stop` of its memory, which the custom section names, at each turn of every loop. Where it is not 0, the instance traps (`unreachable`). The runner writes it to end the program: every instance over that memory which computes traps within one turn, and one that waits in a call of the runner's is the runner's to end. The address is among the first 65536 bytes, where nothing of the image lies, and a runner that gives the memory to another program writes 0 there first. |
+
 ## Calls deeper than a thread
 
 An engine gives a thread a stack of its own size, which no interface names; in WebKit on Apple's systems a worker has
@@ -87,8 +101,10 @@ A custom section `okbc` holds JSON:
 |---|---|
 | `format` | 1. A runner refuses a format it does not know. |
 | `okbc` | the version of okbc |
+| `translation` | the number of the translation (below); a module without it is of the first |
 | `sha256` | of the image the module was made from, in hexadecimal |
 | `base`, `end`, `entry` | the values of the exports of those names, so that the memory can be made before the module is instantiated |
+| `stop` | the address of the word that stops the program (M-21); a module without it is ended with its worker alone |
 | `imports` | the names imported as `kal.<name>` |
 | `libraries` | `[{"name": …, "at": address}]`: the libraries merged into the image, and where each lies, its ELF header there as the image's is at `base` |
 | `weak` | `[{"name": …, "at": [address, …]}]`: the names imported weakly and the words that hold their addresses |
@@ -101,3 +117,18 @@ A custom section `okbc` holds JSON:
 
 A runner whose engine lacks what is needed refuses the module; a module translated without the feature computes the
 same results with what every engine has.
+
+## Where a module is kept
+
+A module that was made once is kept under a name that follows from the image, so that it can be made on another machine
+and found without okbc:
+
+    <SHA-256 of the image>-wasm32-<number of the translation>
+
+The digest is of the whole `.oke`; of an image within an `.okb`, of that image. Of an image that was translated together
+with libraries it is the SHA-256 of the image's digest followed by the digests of the libraries, 32 bytes each, in the
+order they were given in. The module is that made without features and without flags. `okbc --key <image>` prints the
+name, and `okbc_key` gives it.
+
+The number is raised by each change of okbc after which an image comes out as other bytes; a case of okbc's holds the two
+together. Modules of every number of this format run. A runner takes the highest it finds and may ask for one at least.

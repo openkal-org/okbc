@@ -30,8 +30,9 @@ struct Layout {
     std::array<std::uint8_t, 32> digest{};
     std::vector<Weak> weak;
     std::vector<std::pair<std::string, std::uint64_t>>
-        libraries;        // merged into the image: name, address
-    std::string version;  // of okbc
+        libraries;                 // merged into the image: name, address
+    std::string version;           // of okbc
+    std::uint32_t translation{0};  // which one it is (okbc's `kTranslation`)
     Features features;
     bool names{false};  // a `name` section, so that a trap says where
     std::optional<Copying> copying;

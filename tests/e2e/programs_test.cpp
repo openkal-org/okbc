@@ -61,7 +61,8 @@ const capability aarch64_machine{"a processor of aarch64",
                                  {.test = [] { return machine() == "Linux aarch64"; }}};
 const capability okrun{"okrun", {.program = {"okrun"}}};
 
-// The image's two imports, and its entry called as a loader calls it.
+// The image's two imports, and its entry called as a loader calls it; then once more in the same
+// instance, begun anew over the memory cleared.
 constexpr std::string_view kDriver = R"(
 import { readFileSync } from "node:fs";
 const compiled = new WebAssembly.Module(readFileSync(process.argv[2]));
@@ -70,13 +71,23 @@ const pages = Math.ceil(said.end / 65536) + 16;
 const memory = new WebAssembly.Memory({ initial: pages, maximum: 65536, shared: true });
 const kal = {
     kal_stdout: () => 1n,
-    kal_stream_write: (handle, at, length) => { process.stdout.write(new Uint8Array(memory.buffer, Number(at), Number(length)).slice()); return length; },
+    kal_stream_write: (handle, at, length) => { written.push(Buffer.from(new Uint8Array(memory.buffer, Number(at), Number(length)))); return length; },
     kal_space_start: () => { throw new Error("no copy is made here"); },
 };
 const okbc = { memory, started: new WebAssembly.Global({ value: "i32" }, 0), room: new WebAssembly.Global({ value: "i32", mutable: true }, 0x7fffffff),
     deeper: () => { throw new Error("no room"); } };
+let written = [];
 const { exports } = new WebAssembly.Instance(compiled, { okbc, kal });
-exports["okbc.enter"](exports["okbc.entry"].value, 0n, 0n, BigInt(pages * 65536 - 16), 0n);
+const run = () => {
+    written = [];
+    exports["okbc.enter"](exports["okbc.entry"].value, 0n, 0n, BigInt(pages * 65536 - 16), 0n);
+    return Buffer.concat(written);
+};
+const first = run();
+process.stdout.write(first);
+new Uint8Array(memory.buffer).fill(0);
+exports["okbc.renew"](1);
+if (!run().equals(first)) throw new Error("the second run in the instance wrote something else");
 )";
 
 // The same with little room, a call handed on made on a stack of its own: the engine's stack

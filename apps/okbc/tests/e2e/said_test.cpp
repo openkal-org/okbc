@@ -72,6 +72,35 @@ E2E Command__SaysWhatItDid{"Command.SaysWhatItDid", tag{"command"}, [] {
                                            << refused.err;
                                    };
 
+                               "by what name a module is kept"_test = [] {
+                                   const auto there = temp_dir();
+                                   const auto run = [&](std::vector<std::string> argv) {
+                                       return e2e::run({.argv = std::move(argv),
+                                                        .cwd = there,
+                                                        .timeout = std::chrono::minutes{2}});
+                                   };
+                                   std::ofstream{there / "an.oke", std::ios::binary}
+                                       << "\x7f"
+                                          "ELF and more";
+                                   std::ofstream{there / "an.okb", std::ios::binary}
+                                       << "PK\x03\x04";
+                                   const auto okbc = e2e::program("okbc");
+                                   const auto alone = run({okbc, "--key", "an.oke"});
+                                   expect(alone.status == 0) << alone.err;
+                                   expect(alone.out.starts_with("34e64978") &&
+                                          alone.out.contains("-wasm32-"))
+                                       << alone.out;
+                                   expect(lines(alone.out) == 1u && alone.err.empty())
+                                       << alone.out << alone.err;
+                                   const auto with =
+                                       run({okbc, "--key", "an.oke", "--with", "an.oke"});
+                                   expect(with.status == 0 && with.out != alone.out) << with.out;
+                                   const auto refused = run({okbc, "--key", "an.okb"});
+                                   expect(refused.status != 0 && refused.out.empty())
+                                       << refused.out;
+                                   expect(refused.err.contains("is not an image")) << refused.err;
+                               };
+
                                "of places that hold the output back"_test[clang_compiler][lld] =
                                    [] {
                                        const auto source =

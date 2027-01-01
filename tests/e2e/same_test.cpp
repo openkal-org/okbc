@@ -54,6 +54,27 @@ E2E Output__IsTheSameFromAnyNumberOfThreads{"Output.IsTheSameFromAnyNumberOfThre
                                                 };
                                             }};
 
+// The bytes an image comes out as belong to the number of the translation: a module that is kept is
+// found by it. Where this case fails, raise `okbc::kTranslation' and put the new name of the bytes
+// here.
+E2E Output__IsThatOfItsNumber{"Output.IsThatOfItsNumber", tag{"translate"}, [] {
+                                  "zlib"_test = [] {
+                                      const auto bytes = zlib();
+                                      expect(fatal(!bytes.empty()));
+                                      const auto made = okbc::translate(
+                                          {.image = std::as_bytes(std::span(bytes))});
+                                      expect(fatal(made.has_value()));
+                                      expect(okbc::kTranslation == 2u);
+                                      expect(okbc::key(made->output) ==
+                                             "1ef7ee6092c9cca5ac692ab13629b2b250acd9bdfd366baeb542a"
+                                             "48af92fc8d9-wasm32-2")
+                                          << okbc::key(made->output);
+                                      expect(okbc::key(std::as_bytes(std::span(bytes))) ==
+                                             "0ad1835b2abd14d0297d4ef0694460bc06ed964478a166a698c10"
+                                             "608b2b2abbb-wasm32-2");
+                                  };
+                              }};
+
 E2E Output__IsTheSameFromAnotherBuild{"Output.IsTheSameFromAnotherBuild", tag{"translate"}, [] {
                                           "zlib, translated by both"_test[another] = [] {
                                               const auto image =

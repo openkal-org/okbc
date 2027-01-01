@@ -175,6 +175,7 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
                         .weak = {},
                         .libraries = {},
                         .version = std::string(kVersion),
+                        .translation = kTranslation,
                         .features = request.features,
                         .names = request.names,
                         .copying = {}};
@@ -267,6 +268,20 @@ std::expected<Translation, Refusal> translate(const Request& request) {
     if (out)
         out->report.output_bytes = out->output.size();
     return out;
+}
+
+std::string key(std::span<const std::byte> image, std::span<const Needed> needed) {
+    auto digest = image::digest_of(image);
+    if (!needed.empty()) {
+        std::vector<std::uint8_t> all{digest.begin(), digest.end()};
+        for (const auto& each : needed)
+            all.append_range(image::digest_of(each.bytes));
+        digest = image::digest_of(std::as_bytes(std::span(all)));
+    }
+    std::string out;
+    for (const auto byte : digest)
+        out += std::format("{:02x}", byte);
+    return std::format("{}-wasm32-{}", out, kTranslation);
 }
 
 }  // namespace okbc

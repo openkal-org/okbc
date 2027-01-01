@@ -12,6 +12,7 @@ It is being built. Nothing is released, and what is described here changes witho
 
 ```
 okbc program.oke -o program.wasm                              # an image, as a module
+okbc --key program.oke                                        # the name a cache keeps that module under
 okbc busybox --to oke --with libokrt.okso -o busybox.oke      # a program of Linux, as an image
 okbc busybox.oke --with libokrt.okso -o busybox.wasm          # the image and its C library, as one module
 ```

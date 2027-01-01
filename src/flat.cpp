@@ -26,6 +26,17 @@ extern "C" const char* okbc_version(void) {
     return okbc::kVersion.data();
 }
 
+extern "C" void okbc_key(const okbc_request* asked, char* key) {
+    std::vector<okbc::Needed> needed;
+    for (okbc_size i = 0; i < asked->needed_count; ++i)
+        needed.push_back(
+            {asked->needed[i].name,
+             {static_cast<const std::byte*>(asked->needed[i].bytes), asked->needed[i].size}});
+    const auto made = okbc::key({static_cast<const std::byte*>(asked->image), asked->size}, needed);
+    static_assert(sizeof "-wasm32-4294967295" + 64 <= OKBC_KEY_SIZE);
+    *std::ranges::copy(made, key).out = '\0';
+}
+
 extern "C" int okbc_make_image(const okbc_program* asked, const okbc_sink* sink,
                                okbc_report* report) {
     if (report)

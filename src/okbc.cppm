@@ -29,6 +29,7 @@ export using ::okbc_translate;
 export using ::okbc_library;
 export using ::okbc_program;
 export using ::okbc_make_image;
+export using ::okbc_key;
 export using ::okbc_version;
 export using ::OKBC_WASM;
 export using ::OKBC_OKIR;
@@ -37,6 +38,7 @@ export using ::OKBC_WIDE_ARITHMETIC;
 export using ::OKBC_NAMES;
 export using ::OKBC_PARTIAL;
 export using ::OKBC_NO_COPIES;
+export using ::OKBC_KEY_SIZE;
 export using ::OKBC_DONE;
 export using ::OKBC_REFUSED;
 export using ::OKBC_INCOMPLETE;
@@ -44,6 +46,10 @@ export using ::OKBC_INCOMPLETE;
 export namespace okbc {
 
 inline constexpr std::string_view kVersion = "0.1.0";
+
+// Which translation this is: one more with each change after which an image comes out as other
+// bytes. A module says it, and the name a module is kept under ends with it (`key`).
+inline constexpr std::uint32_t kTranslation = 2;
 
 enum class Target : std::uint8_t {
     wasm,  // a module as docs/spec/module.md describes it
@@ -102,5 +108,10 @@ struct Translation {
 };
 
 std::expected<Translation, Refusal> translate(const Request& request);
+
+// The name under which the module made of an image is kept, for whoever looks for it before the
+// image is translated (docs/spec/module.md, "Where a module is kept"). Nothing is read but the
+// bytes.
+std::string key(std::span<const std::byte> image, std::span<const Needed> needed = {});
 
 }  // namespace okbc
