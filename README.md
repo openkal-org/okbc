@@ -29,11 +29,10 @@ end writes is compared with it.
 
 Programs of Alpine Linux for aarch64, made into images with their libraries and translated, run under Node and write
 what they write natively: busybox, git, Lua, Python, Perl, jq, SQLite's shell, QuickJS, gawk, mawk, sed, grep, bc, dc,
-gzip, bzip2, zstd, file, diff, patch, bison, flex with m4 as its child, tree, and MicroPython but for 7 places of
-libffi's switch of stacks, which are reported. clangd, and clang 23, are translated whole. A library's thread-local
-variables are each thread's own. A library that a program opens as it runs (`dlopen`) is an image of its own,
-translated by itself: 58 extension modules of Python are, and C++ exceptions pass between such a library and its
-program.
+gzip, bzip2, zstd, file, diff, patch, bison, flex with m4 as its child, tree, MicroPython, and OpenSSL with its
+assembly. clangd, and clang 23, are translated whole. A library's thread-local variables are each thread's own. A
+library that a program opens as it runs (`dlopen`) is an image of its own, translated by itself: 58 extension modules
+of Python are, and C++ exceptions pass between such a library and its program.
 
 Refused, with the reason: thread-local variables of the program's own, and a library's reached otherwise than by a
 descriptor. Not there: signals, which openkal has not (xz stops for want of them); code that a program writes as it

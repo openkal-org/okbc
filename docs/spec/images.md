@@ -11,16 +11,19 @@ image that breaks one, naming the rule and the place. It does not guess.
 | T-4 | No value in register `x18` is relied on after a call | the instructions |
 | T-5 | A jump to an address goes to a place of its function that can be told (a switch's table entry, an address it holds on every way, a place marked, made or pointed at), or leaves the function | the ways through the function |
 | T-6 | Nothing asks the system but by an import | there is no `svc` |
-| T-7 | A function keeps the processor's calling convention, or can be put in where it is called | the instructions, over the direct calls and branches |
+| T-7 | A function keeps the processor's calling convention, or can be put in where it is called, or can be handed its registers | the instructions, over the direct calls and branches |
 
 T-4 is so because systems take `x18` for themselves; a translation is free to keep it as a register of the function
 that reads or writes it, whose value does not outlive a call. A function that saves every register, as an unwinder's
 does, is therefore taken.
 
-T-7 takes a compiler's outliner into account: a function it makes keeps no convention, and is one straight run of
-instructions, which okbc puts in at each call ([design.md](../design.md)). A function that keeps none and is not such
-a run, or is longer than 256 instructions, saves an activation, has a landing pad or leads back to itself, cannot be
-put in. The rule is refused at the place, which traps, and the rest is translated.
+T-7 takes a compiler's outliner into account, and assembly written by hand. A function that an outliner makes keeps no
+convention, and is one straight run of instructions, which okbc puts in at each call. Another that keeps none is
+handed every register it touches through the memory below the stack pointer ([design.md](../design.md)). Neither can
+be done for one that saves an activation, has a landing pad, or moves the stack pointer by more on one way than on
+another; nor, in a program that makes copies of itself, for one that goes on through a register, or to a function that
+is not handed its registers and beneath which a copy may begin. The rule is refused at the place, which traps, and the
+rest is translated.
 
 Taken to hold, and not looked at: a function called through an address keeps the convention, and so does an import;
 a function with a branch of its own leaves nothing for its caller in a register a call does not give back. Such a

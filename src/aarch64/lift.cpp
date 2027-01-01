@@ -262,7 +262,9 @@ std::vector<image::Function> functions_of(const image::Image& image) {
             const auto flow = flow_of(word_at(at), at);
             if (flow.kind != Flow::call && flow.kind != Flow::jump)
                 continue;
-            if (!image.in_code(flow.target) || recorded(flow.target))
+            if (!image.in_code(flow.target) || recorded(flow.target) ||
+                added.contains(flow.target) || !is_code(image, function.address, at) ||
+                !is_code(image, flow.target, flow.target))
                 continue;
             auto stub = flow.target;
             if (word_at(stub) == 0xd503245f)

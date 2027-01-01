@@ -139,6 +139,7 @@ std::uint64_t Lifter::put(std::uint32_t function, std::optional<std::uint64_t> a
         const bool needed =
             !target.imported && target.callee < convention.effects.size() &&
             !context_.saving.contains(target.callee) &&
+            !convention.handed.contains(target.callee) &&
             (convention.unconventional(target.callee) ||
              (convention.straight[target.callee] && convention.sets_scratch(target.callee)));
         if (needed && convention.straight[target.callee] &&
@@ -356,6 +357,8 @@ void Lifter::flags_through() {
         changed = false;
         for (auto& [start, block] : blocks_) {
             Flags in;
+            if (handed_ && start == function_.address)
+                in.what = Flags::packed;
             for (const auto from : before[start])
                 in = meet(in, blocks_[from].flags_out);
             Flags out = in;
@@ -363,7 +366,9 @@ void Lifter::flags_through() {
                 const auto word = word_of(at);
                 const auto flow = flow_at(at);
                 if (flow.kind == Flow::call || flow.kind == Flow::call_register)
-                    out = {};
+                    out = flow.kind == Flow::call && handed_to(target_of(context_, flow.target))
+                              ? Flags{.what = Flags::packed}
+                              : Flags{};
                 else if (const auto left = flags_left(word))
                     out = *left;
             }
@@ -417,6 +422,49 @@ Target target_of(const Context& context, std::uint64_t address) {
     return {};
 }
 
+const Handed* Lifter::handed_to(const Target& target) const {
+    if (!context_.convention || target.imported)
+        return nullptr;
+    const auto found = context_.convention->handed.find(target.callee);
+    return found == context_.convention->handed.end() ? nullptr : &found->second;
+}
+
+namespace {
+constexpr unsigned kFlagsHanded = 32;  // the bit of `Registers`
+constexpr std::int64_t kHanded = 768, kVectorsHanded = 256;
+}  // namespace
+
+void Lifter::hand(const Registers& those, Value stack, Value link) {
+    const auto at = two(Op::sub, stack, i64(kHanded));
+    for (unsigned r = 0; r < 31; ++r)
+        if (those.general >> r & 1)
+            store(at, 8 * r, 8, r == 30 ? link : x(r));
+    if (those.general >> kFlagsHanded & 1)
+        store(at, 8 * kFlagsHanded - 8, 4,
+              flags_.what == Flags::unknown ? i32(0) : four_bits(flags_));
+    for (unsigned r = 0; r < 32; ++r)
+        if (those.vector >> r & 1)
+            store(at, kVectorsHanded + 16 * r, 16, v(r));
+}
+
+void Lifter::take_back(const Registers& those, Value stack) {
+    const auto at = two(Op::sub, stack, i64(kHanded));
+    for (unsigned r = 0; r < 31; ++r)
+        if (those.general >> r & 1)
+            set(r, load(at, 8 * r, 8, Type::i64, false));
+    if (those.general >> kFlagsHanded & 1)
+        build_.set(kNzcv, load(at, 8 * kFlagsHanded - 8, 4, Type::i32, false));
+    for (unsigned r = 0; r < 32; ++r)
+        if (those.vector >> r & 1)
+            set_v(r, load(at, kVectorsHanded + 16 * r, 16, Type::v128, false));
+}
+
+void Lifter::take_back(const Handed& from) {
+    if (from.moves)
+        build_.set(kSp, two(Op::add, build_.get(Type::i64, kSp), i64(from.moves)));
+    take_back(from.those, build_.get(Type::i64, kSp));
+}
+
 void Lifter::before_call() {
     for (std::uint32_t k = 0; k < 8; ++k)
         if (written_ >> k & 1)
@@ -460,11 +508,17 @@ void Lifter::call(const Target& target) {
                                                     ? Type::v128
                                                     : Type::i64,
                                                 variable));
-    hand_on(tail_ || through(now_) ? x(30) : placed_at(real_of(now_) + 4), saves(target));
+    const auto link = tail_ || through(now_) ? x(30) : placed_at(real_of(now_) + 4);
+    hand_on(link, saves(target));
+    const auto* handed = handed_to(target);
+    if (handed)
+        hand(handed->those, arguments.back(), link);
     before_call();
     const auto results = build_.call(target.callee, context_.internal, arguments);
     set(0, results), set(1, results + 1);
     after_call();
+    if (handed && !tail_)
+        take_back(*handed), flags_ = {.what = Flags::packed};
 }
 
 void Lifter::call_through(Value address) {
@@ -804,17 +858,35 @@ void Lifter::enter_anew() {
     set(0, results), set(1, results + 1);
     after_call();
     std::vector<std::pair<ir::Block, std::vector<Value>>> edges;
-    for (const auto each : entries_)
-        edges.push_back({block_to(each), {}});
+    std::vector<std::pair<std::uint64_t, const Handed*>> handed;
+    for (const auto each : entries_) {
+        const auto flow = flow_at(each - 4);
+        const auto* those =
+            flow.kind == Flow::call ? handed_to(target_of(context_, flow.target)) : nullptr;
+        if (those)
+            handed.push_back({each, those}), edges.push_back({build_.block(), {}});
+        else
+            edges.push_back({block_to(each), {}});
+    }
     const auto never = build_.block();
     edges.push_back({never, {}});
     build_.choose(trunc(site), edges);
     build_.open(never);
     build_.trap();
+    for (std::size_t i = 0, k = 0; const auto each : entries_) {
+        if (k < handed.size() && handed[k].first == each) {
+            build_.open(edges[i].first);
+            take_back(*handed[k++].second);
+            build_.jump(block_to(each));
+        }
+        ++i;
+    }
     build_.open(called);  // the call goes on here
 }
 
-void Lifter::leave() {
+void Lifter::leave(bool gave_back) {
+    if (handed_ && !gave_back)
+        hand(handed_->those, build_.get(Type::i64, kSp), x(30));
     for (std::uint32_t k = 0; k < 4; ++k)
         if (written_ >> k & 1)
             build_.act(Op::slot_set, Type::v128, {v(k)}, kVectorSlot + k);
@@ -833,7 +905,8 @@ void Lifter::tail(std::uint64_t address) {
     tail_ = true;  // the link register is what this function was given
     call(target);
     tail_ = false;
-    leave();
+    // What this function was handed, one that is handed it too gives back to who called this one.
+    leave(handed_to(target) != nullptr);
 }
 
 // ── one instruction ──
@@ -1016,8 +1089,9 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
                 break;
             }
     }
-    for (const auto& [made, address] : out_of) {
+    for (const auto flags = flags_; const auto& [made, address] : out_of) {
         build_.open(made);
+        flags_ = flags;
         tail(address);
     }
     for (const auto made : never) {
@@ -1056,13 +1130,18 @@ void Lifter::write(const Block& block) {
         if (flow.kind == Flow::next)
             instruction(word);
         else if (here != last) {
-            if (flow.kind == Flow::call)
-                call(target_of(context_, flow.target));
-            else if (flow.kind == Flow::call_register)
+            if (flow.kind != Flow::call)
+                flags_ = {};
+            if (flow.kind == Flow::call) {
+                const auto target = target_of(context_, flow.target);
+                call(target);
+                if (!handed_to(target))
+                    flags_ = {};
+            } else if (flow.kind == Flow::call_register) {
                 call_through(x(flow.reg));
-            else
+            } else {
                 fail("okbc itself is wrong: a branch in the middle of a block");
-            flags_ = {};
+            }
         }
         if (stopped_) {
             build_.trap();
@@ -1074,6 +1153,9 @@ void Lifter::write(const Block& block) {
 }
 
 ir::Function Lifter::lift() {
+    if (const auto own = context_.function_at.find(function_.address);
+        own != context_.function_at.end())
+        handed_ = handed_to({own->second});
     find_resumes();
     discover();
     flags_through();
@@ -1104,6 +1186,10 @@ ir::Function Lifter::lift() {
         build_.set(kX + 29, build_.make(Op::slot_get, Type::i64, {}, kFrameSlot));
         build_.set(kX + 30, build_.make(Op::slot_get, Type::i64, {}, kLinkSlot));
     }
+    // What passes arguments came as they do: one that calls it through a pointer hands it nothing.
+    if (handed_)
+        take_back(handed_->those.without({(1u << kArguments) - 1, 0xff}),
+                  build_.parameter(0, kArguments));
     if (!resumes_.empty())
         build_.act(Op::protect, Type::none, {build_.parameter(0, kArguments)});
     if (shared_) {

@@ -193,17 +193,30 @@ instructions that only leaves values behind is found from the caller's side: som
 call does not give back is read after the call. After a run, a later call may take such a register as an argument where
 the function called reads it before writing it, and a call through an address may take any.
 
-A function found so is put in at each direct call and branch that reaches it, where `ret` is what follows the call. It
-must be one straight run of at most 256 instructions, save no activation and have no landing pad; runs that call
-others have those put in, to eight deep. Where it cannot be put in, the place is reported and traps (T-7 of
-[spec/images.md](spec/images.md)).
+A function found so that is one straight run of at most 256 instructions is put in at each direct call and branch that
+reaches it, where `ret` is what follows the call; runs that call others have those put in, to eight deep.
+
+Assembly written by hand keeps no convention in more ways. A part with a loop is called with its state in any
+registers; a function ends where the next begins and goes on into it; a part takes back from the frame what the part
+before it saved, and takes the frame down. Such a function is handed its registers through the memory. Every register
+that it, or a function it goes on to, reads or writes has a place in a record of 768 bytes that ends at the stack
+pointer, where no function has anything. The caller writes them there before the call, the function reads them where
+it begins and writes them where it returns, and the caller takes them back. Registers that pass arguments come as
+arguments do, so that the function can be called through an address as well. A function that goes on to another leaves
+the writing to it, and that one is handed all that the first is. Where a part takes down a frame that it did not
+make, the stack pointer of its caller moves by as much. A copy of the program (`fork`) that begins beneath such a
+function takes the registers back in the same way.
+
+Refused, at the place, which traps (T-7 of [spec/images.md](spec/images.md)): a function that keeps no convention and
+saves an activation, has a landing pad, or moves the stack pointer by more on one way than on another; and, in a
+program that makes copies of itself, one that goes on to where it is not handed what it was.
 
 Of a single run what is found is so, for it has one way through it, and an outliner makes nothing else. A function
 with branches is followed on every way through it, taken or not: compiled code reads a register it has not written on
 a way that is never taken. So such a function is proved to break the convention only by what it reads before its first
 branch and by a register it changes without saving it. What else is found of it cannot be told; it is taken to keep the
-convention there, and the number of such functions is reported. A caller takes nothing on from a function it calls that
-is not put in, so no judgement spreads along the calls.
+convention there, and the number of such functions is reported. What a function is proved to read and to change, one
+that calls it reads and changes as well, up to the one that saves the register.
 
 In an image with no such functions a few small ones are put in as well: one that leaves a value in a register that a
 later call, one through an address above all, might take as an argument. That is exact and costs a few bytes.

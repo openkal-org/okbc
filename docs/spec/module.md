@@ -172,8 +172,8 @@ and found without okbc:
 
 The digest is of the whole `.oke`; of an image within an `.okb`, of that image. Of an image that was translated together
 with libraries it is the SHA-256 of the image's digest followed by the digests of the libraries, 32 bytes each, in the
-order they were given in. The module is that made without features and without flags. `okbc --key <image>` prints the
-name, and `okbc_key` gives it.
+order they were given in. The module is that made without features and without flags but `--partial`, which changes
+nothing of an image that is translated whole. `okbc --key <image>` prints the name, and `okbc_key` gives it.
 
 The number is raised by each change of okbc after which an image comes out as other bytes; a case of okbc's holds the two
 together. Modules of every number of this format run. A runner takes the highest it finds and may ask for one at least.

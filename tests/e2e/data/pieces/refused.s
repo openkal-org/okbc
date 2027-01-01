@@ -1,10 +1,11 @@
-// Two functions that keep no calling convention and cannot be put into their callers: one with a
-// loop of its own, one that comes back to itself by way of another.
+// A function that keeps no calling convention, beneath which a copy of the program may begin, and
+// that goes on to one a register names: who returns for it in the copy does not know what to give
+// back.
 .text
 .p2align 2
-.globl calls_looping
-.type calls_looping, %function
-calls_looping:
+.globl calls_gone
+.type calls_gone, %function
+calls_gone:
     .cfi_startproc
     stp x29, x30, [sp, #-32]!
     .cfi_def_cfa_offset 32
@@ -13,67 +14,30 @@ calls_looping:
     str x19, [sp, #16]
     .cfi_offset w19, -16
     mov x19, #3
-    bl looping
+    adr x16, 1f
+    bl gone
+1:
     mov x0, x19
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
     .cfi_endproc
-.size calls_looping, .-calls_looping
+.size calls_gone, .-calls_gone
 
-.type looping, %function
-looping:
+.type gone, %function
+gone:
     .cfi_startproc
     sub x19, x19, #1
-    cbnz x19, looping
-    ret
+    cbnz x19, gone
+    br x16
     .cfi_endproc
-.size looping, .-looping
+.size gone, .-gone
 
-.p2align 2
-.globl calls_itself_through
-.type calls_itself_through, %function
-calls_itself_through:
+// What makes the image one that can begin a copy of itself.
+.globl copies
+.type copies, %function
+copies:
     .cfi_startproc
-    stp x29, x30, [sp, #-32]!
-    .cfi_def_cfa_offset 32
-    .cfi_offset w29, -32
-    .cfi_offset w30, -24
-    str x19, [sp, #16]
-    .cfi_offset w19, -16
-    bl again
-    mov x0, x19
-    ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
+    b kal_space_start
     .cfi_endproc
-.size calls_itself_through, .-calls_itself_through
-
-.type again, %function
-again:
-    .cfi_startproc
-    str x30, [sp, #-16]!
-    .cfi_def_cfa_offset 16
-    .cfi_offset w30, -16
-    add x19, x19, #1
-    bl deeper
-    ldr x30, [sp], #16
-    ret
-    .cfi_endproc
-.size again, .-again
-
-.type deeper, %function
-deeper:
-    .cfi_startproc
-    cmp x19, #10
-    b.hs 1f
-    str x30, [sp, #-16]!
-    .cfi_def_cfa_offset 16
-    .cfi_offset w30, -16
-    bl again
-    ldr x30, [sp], #16
-    .cfi_def_cfa_offset 0
-    .cfi_restore w30
-1:  ret
-    .cfi_endproc
-.size deeper, .-deeper
+.size copies, .-copies

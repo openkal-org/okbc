@@ -109,6 +109,14 @@ struct Registers {
     bool operator==(const Registers&) const = default;
 };
 
+// A register that holds what lay in the frame a function was gone into with: at `offset` from the
+// stack pointer or the frame pointer (`base`: 31, 29) it was entered with.
+struct FromFrame {
+    std::uint8_t to{0}, base{0};
+    std::int64_t offset{0};
+    auto operator<=>(const FromFrame&) const = default;
+};
+
 // What a function does that those who call it see.
 struct Effects {
     Registers takes;    // not arguments, whose values at its entry it makes something of
@@ -116,7 +124,18 @@ struct Effects {
     Registers gives;    // that may hold a value its instructions made, after the last of its calls
     Registers wants;    // that pass arguments, and may be read before they are written
     bool returns{false};
+    // Of a part of a function held apart, that is gone into with the frame there and takes it down:
+    // how far the stack pointer is moved where it returns (nothing: not always as far), and the
+    // registers it takes back from that frame.
+    std::optional<std::int64_t> moves{0};
+    std::vector<FromFrame> restores;
     bool operator==(const Effects&) const = default;
+};
+
+// What is handed to a function that keeps no convention, and how far it moves the stack pointer.
+struct Handed {
+    Registers those;
+    std::int64_t moves{0};
 };
 
 // A function of one run of instructions from its beginning to its end.
@@ -137,7 +156,12 @@ struct Convention {
     // one that does not keep the convention cannot be, with why.
     std::unordered_set<std::uint64_t> put_in;
     std::unordered_map<std::uint64_t, std::string> refused;
-    // Whether a function takes what is no argument, or changes a register a call keeps.
+    // Of each function that keeps no convention and is no run to be put in: every register that it,
+    // and what it goes on to, reads or writes. They go to it and come back through the memory
+    // (`Lifter::hand`).
+    std::unordered_map<std::uint32_t, Handed> handed;
+    // Whether a function takes what is no argument, changes a register a call keeps, or takes down
+    // a frame that it did not make.
     bool unconventional(std::uint32_t function) const;
     // Whether it leaves something in a register that a call need not keep.
     bool sets_scratch(std::uint32_t function) const;
@@ -211,6 +235,9 @@ struct Target {
     std::uint32_t callee{ir::kNone};
     bool imported{false};
 };
+// Whether instructions stand around `address`, looked at from `begin` on at the earliest, or
+// constants that read as some here and there (find.cpp).
+bool is_code(const image::Image& image, std::uint64_t begin, std::uint64_t address);
 Target target_of(const Context& context,
                  std::uint64_t address);  // through a stub of the procedure linkage table
 
@@ -456,9 +483,17 @@ private:
     void end_block(const Block& block, const Flow& flow);
     void call(const Target& target);
     void call_through(Value address);
+    // The registers of a call that keeps no convention: below the stack pointer of the call, where
+    // no function has anything, each at a place of its own.
+    const Handed* handed_to(const Target& target) const;
+    void hand(const Registers& those, Value stack, Value link);
+    void take_back(const Registers& those, Value stack);
+    void take_back(const Handed& from);  // after the call: where the stack pointer is then
     void before_call();
     void after_call();
-    void leave();  // give x0 and x1, the vector results in their words
+    // Gives x0 and x1, the vector results in their words, and what the function was handed, but
+    // where what it went on to `gave_back' that.
+    void leave(bool gave_back = false);
     void tail(std::uint64_t address);
 
     // What could not be read, at the instruction being read: the block ends in a trap there.
@@ -635,8 +670,9 @@ private:
     std::optional<Jumps>& jumps_;  // read when the first jump through a register is met
     std::vector<Resume> resumes_;
     std::uint32_t read_from_memory_{
-        0};                      // registers loaded in this block through a base that is no frame's
-    std::uint32_t constant_{0};  // registers given a constant in this block
+        0};  // registers loaded in this block through a base that is no frame's
+    const Handed* handed_{nullptr};  // what this function is handed, if it is
+    std::uint32_t constant_{0};      // registers given a constant in this block
     bool replaces_sp_{false};
     std::optional<Value> moves_sp_by_;  // what was added to sp in this block, where it is known
                                         // only as the function runs

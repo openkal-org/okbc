@@ -601,6 +601,20 @@ private:
         } else {
             clobber(state, at, written_by(flow));
         }
+        // One that keeps no convention may have changed any register it touches, and its caller's
+        // frame.
+        if (flow.kind == Flow::call && context_.convention) {
+            const auto& handed = context_.convention->handed;
+            if (const auto found = handed.find(target_of(context_, flow.target).callee);
+                found != handed.end()) {
+                forget_frame(state);
+                for (unsigned r = 0; r < 31; ++r)
+                    if (found->second.those.general >> r & 1)
+                        state.x[r] = fresh(at, r);
+                state.sp = moved(state.sp, static_cast<std::uint64_t>(found->second.moves), at,
+                                 kRegisterSp);
+            }
+        }
         // A call that saves the registers is come back from again, after whatever was stored since.
         if (flow.kind == Flow::call)
             if (const auto target = target_of(context_, flow.target);
@@ -945,6 +959,11 @@ private:
              (word & 0xffc00000) == 0x93400000) &&
             field(word, 21, 16) == 0)  // UXTB, UXTH, UXTW, SXTW: the same value, where the
             return put(rd, of(rn));    // compiler has bounded it
+        // SUB (extended register) from the stack pointer: a frame that is larger than one
+        // instruction's number.
+        if ((word & 0xffe06000) == 0xcb206000)
+            if (const auto by = single(of(rm)); by && of_sp(rn).kind == Held::frame)
+                return put_sp(rd, moved(of_sp(rn), 0 - (*by << field(word, 12, 10)), at, rd));
         const bool add_extended = (word & 0xffe00000) == 0x8b200000,
                    add_shifted = (word & 0xff200000) == 0x8b000000 && field(word, 23, 22) == 0;
         if (add_extended || add_shifted) {

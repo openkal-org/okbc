@@ -771,6 +771,11 @@ bool Lifter::system(std::uint32_t word) {
                 build_.open(on);
                 return true;
             }
+        case 0xd53b2400:
+        case 0xd53b2420:
+            return fail("X: a random number of the processor's");  // RNDR, RNDRRS
+        case 0xd5380000:
+            return fail("X: a register that says which processor it is");  // MIDR_EL1
         case 0xd53b00e0:
             set(rt, i64(0x10));
             return true;  // DCZID_EL0: DC ZVA is not to be used
