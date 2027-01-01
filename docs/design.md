@@ -227,6 +227,24 @@ Relooper", 2022). A loop that is entered at two places, which optimizing compile
 An engine takes at most 65,535 ways into a block and 65,520 entries in a `br_table`; what would have more goes through
 blocks between.
 
+Each loop begins with a check of one word of the program's memory, by which the runner stops it (M-21 of
+[spec/module.md](spec/module.md)): a load, a comparison and a branch. What it costs in loops of a few instructions, as
+the time with it over the time without:
+
+| Loop | WebKit 27.2 | Chromium 159 | Firefox 159 |
+|---|---|---|---|
+| CRC-32 by a table | 1.00 | 1.01 | 1.00 |
+| the length of a string, byte by byte | 1.05 | 1.16 | 1.12 |
+| a sum of 32-bit numbers, one by one | 1.00 | 1.15 | 1.21 |
+| the same by vectors | 1.01 | 1.07 | 1.10 |
+| matches sought by a table of hashes | 0.97 | 1.08 | 1.05 |
+| a chain of loads, each at what the one before gave | 1.00 | 1.00 | 1.01 |
+| a product of matrices | 0.98 | 1.00 | 1.01 |
+| sorting by insertion | 1.13 | 1.21 | 1.17 |
+
+Counting the turns in a local and reading the word at every 65,536th was tried: as fast in Firefox, and up to 1.69 times
+the time in WebKit. The module of clangd is 3.9 % larger with the checks.
+
 ## Leaving from the middle
 
 `setjmp` and `longjmp`, C++ exceptions, thread exit and a walk of the stack leave activations or come back into one.

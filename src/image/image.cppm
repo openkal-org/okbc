@@ -95,6 +95,8 @@ struct Image {
     const Function* function_at(std::uint64_t address) const;  // the one that begins there
 };
 
+std::array<std::uint8_t, 32> digest_of(std::span<const std::byte> bytes);  // SHA-256
+
 // `recorded_only`: whether the image must record its functions (T-1), as one that is translated
 // must; a front end reads a program that records none, to find them itself.
 std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool recorded_only = true);

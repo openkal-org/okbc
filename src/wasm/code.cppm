@@ -7,6 +7,10 @@ import :features;
 
 namespace okbc::wasm {
 
+// The word of a program's memory that stops it (docs/spec/module.md, M-21), where nothing of a
+// program lies.
+inline constexpr std::uint8_t kStop = 124;
+
 class Code {
 public:
     std::vector<std::uint8_t> bytes;
@@ -33,6 +37,10 @@ public:
             if (done)
                 return;
         }
+    }
+    // At the head of a loop: whoever computes there goes no further once the program is stopped.
+    void stops() {
+        op({0x41, 0, 0x28, 2, kStop, 0x04, 0x40, 0x00, 0x0b});
     }
     void name(std::string_view text) {
         u(text.size());

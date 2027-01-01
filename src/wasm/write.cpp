@@ -84,12 +84,12 @@ ir::Function slot_of(std::uint64_t low, std::uint64_t span, std::uint64_t map) {
 
 std::string said(const Layout& layout, const ir::Module& program,
                  const std::vector<std::string>& needs) {
-    std::string out =
-        std::format("{{\"format\":1,\"okbc\":\"{}\",\"sha256\":\"", escaped(layout.version));
+    std::string out = std::format("{{\"format\":1,\"okbc\":\"{}\",\"translation\":{},\"sha256\":\"",
+                                  escaped(layout.version), layout.translation);
     for (const auto byte : layout.digest)
         out += std::format("{:02x}", byte);
-    out += std::format("\",\"base\":{},\"end\":{},\"entry\":{},\"imports\":[", layout.base,
-                       layout.end, layout.entry);
+    out += std::format("\",\"base\":{},\"end\":{},\"entry\":{},\"stop\":{},\"imports\":[",
+                       layout.base, layout.end, layout.entry, kStop);
     for (std::size_t i = 0; i < program.imports.size(); ++i)
         out += std::format("{}\"{}\"", i ? "," : "", escaped(program.imports[i].name));
     out += "],\"libraries\":[";
@@ -193,7 +193,9 @@ Code run_of(const Runs& by) {
     wide(0), set(kX0 + 1);
     code.byte(0x0b);
     code.byte(0x23), code.u(by.room), set(kRoom);
-    code.op({0x03, 0x40, 0x06, 0x40});  // loop, try
+    code.op({0x03, 0x40});
+    code.stops();
+    code.op({0x06, 0x40});  // in the loop: try
     get(kAnew), code.op({0x04, 0x40});
     get(kNext), code.byte(0x24), code.u(kFirstSlot + ir::word::resume);
     for (int i = 0; i < 10; ++i)
@@ -653,7 +655,7 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     const auto copy_type = copies ? state.type_of({{Type::i64}, {}}) : 0;
     const ir::Signature enter_shape{{Type::i64, Type::i64, Type::i64, Type::i64, Type::i64},
                                     {Type::i64}};
-    const ir::Signature start_shape{};
+    const ir::Signature start_shape{}, renew_shape{{Type::i32}, {}};
     // What a call handed on takes: the module's signature and the table's element.
     ir::Signature handed_shape = internal;
     handed_shape.takes.push_back(Type::i32);
@@ -662,6 +664,8 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     const auto functions = static_cast<std::uint32_t>(all.functions.size());
     const auto enter = imports + functions, start = enter + 1, hand_on = start + 1,
                continue_at = hand_on + 1;
+    const auto added = 5 + (copies ? 1 + kRecordFunctions : 0);
+    const auto renew = enter + added - 1;  // behind all others
     const auto deeper_type = state.type_of({{Type::i64}, {}});
     const auto taken = costs(all, state.own, state.callable, state.segments, state.calls,
                              state.taken, state.frames, state.slot_function);
@@ -674,7 +678,7 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     // The bodies, each made as it goes in and let go of as it is.
     std::uint32_t least = 4096;
     std::vector<Code> bodies;
-    bodies.reserve(functions + 5 + kRecordFunctions);
+    bodies.reserve(functions + added);
     for (std::uint32_t f = 0; f < functions; ++f) {
         auto& body = state.written[f];
         const auto parameters = static_cast<std::uint32_t>(all.functions[f].signature.takes.size());
@@ -700,32 +704,35 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     bodies.push_back(enter_of(state.type_of(internal), imports + state.slot_function,
                               copies ? std::optional{state.run_function()} : std::nullopt));
 
-    // The data: passive segments, written by the start function once for each memory.
+    // The data: passive segments. `okbc.renew(first)` makes the instance as a new one is and, for
+    // the first over a memory, writes them; the start function calls it.
     const auto& segments = state.segments;
     Code data;
     data.u(segments.size());
-    Code begins;
+    Code begins, renews;
     begins.u(0);
-    begins.byte(0x23), begins.u(kRoom), begins.byte(0x24),
-        begins.u(state.here_global());  // what the runner gives this instance
+    begins.byte(0x23), begins.u(kStarted), begins.byte(0x45);
+    begins.byte(0x10), begins.u(renew), begins.byte(0x0b);
+    renews.u(0);
+    renews.byte(0x23), renews.u(kRoom), renews.byte(0x24),
+        renews.u(state.here_global());  // what the runner gives this instance
+    renews.op({0x42, 0x7f, 0x24}),
+        renews.u(kFirstSlot + ir::word::monitor_address);  // no address is watched
     if (!segments.empty()) {
-        begins.byte(0x23), begins.u(kStarted);
-        begins.op({0x45, 0x04, 0x40});  // only the first instance over a memory writes it
+        renews.op({0x20, 0x00, 0x04, 0x40});
         for (std::size_t i = 0; i < segments.size(); ++i) {
             const auto& segment = segments[i];
             data.u(1);
             data.u(segment.bytes.size());
             for (const auto byte : segment.bytes)
                 data.byte(std::to_integer<std::uint8_t>(byte));
-            begins.byte(0x41), begins.s(static_cast<std::int32_t>(segment.address));
-            begins.op({0x41, 0, 0x41}), begins.s(static_cast<std::int32_t>(segment.bytes.size()));
-            begins.op({0xfc, 8}), begins.u(i), begins.byte(0);
+            renews.byte(0x41), renews.s(static_cast<std::int32_t>(segment.address));
+            renews.op({0x41, 0, 0x41}), renews.s(static_cast<std::int32_t>(segment.bytes.size()));
+            renews.op({0xfc, 8}), renews.u(i), renews.byte(0);
         }
-        begins.byte(0x0b);
-        for (std::size_t i = 0; i < segments.size(); ++i)
-            begins.op({0xfc, 9}), begins.u(i);
+        renews.byte(0x0b);
     }
-    begins.byte(0x0b);
+    renews.byte(0x0b);
     bodies.push_back(std::move(begins));
     const Words words{.first = kFirstSlot, .count = state.words()};
     bodies.push_back(deeper_enter(words, deeper, leaves, copies));
@@ -766,6 +773,8 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         }
     }
 
+    bodies.push_back(std::move(renews));
+
     Code import_section;
     import_section.u(imports + 3);
     {
@@ -785,7 +794,6 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     import_section.name("okbc"), import_section.name("room");
     import_section.op({0x03, 0x7f, 0x01});
 
-    const auto added = 4 + (copies ? 1 + kRecordFunctions : 0);
     Code function_section;
     function_section.u(functions + added);
     for (const auto& function : all.functions)
@@ -797,6 +805,7 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         for (std::uint32_t which = 0; which < kRecordFunctions; ++which)
             function_section.u(state.type_of(record_shape(which)));
     }
+    function_section.u(state.type_of(renew_shape));
 
     Code table_section;
     table_section.u(1);
@@ -826,12 +835,13 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     global_section.op({0x7f, 0x01, 0x41, 0x00, 0x0b});  // the room left
 
     Code export_section;
-    export_section.u(7 + all.exports.size());
+    export_section.u(8 + all.exports.size());
     export_section.name("okbc.base"), export_section.byte(0x03), export_section.u(kBase);
     export_section.name("okbc.end"), export_section.byte(0x03), export_section.u(kEnd);
     export_section.name("okbc.entry"), export_section.byte(0x03), export_section.u(kEntry);
     export_section.name("okbc.enter"), export_section.byte(0x00), export_section.u(enter);
     export_section.name("okbc.continue"), export_section.byte(0x00), export_section.u(continue_at);
+    export_section.name("okbc.renew"), export_section.byte(0x00), export_section.u(renew);
     export_section.name("okbc.least"), export_section.byte(0x03),
         export_section.u(state.least_global());
     export_section.name("okbc.thread"), export_section.byte(0x03),

@@ -63,6 +63,12 @@ struct okbc_request {
     okbc_u32 threads; /* to work on; 0: as many as suit the image and the machine */
 };
 
+/* The name under which the module of an image, made without features and flags, is kept
+ * (docs/spec/module.md): written to `key', OKBC_KEY_SIZE bytes, with a zero at its end. Of the
+ * request the image and the libraries count. */
+enum { OKBC_KEY_SIZE = 96 };
+void okbc_key(const struct okbc_request* request, char* key);
+
 /* A place of the image that is not translated, and traps in the output; or why the image is
  * refused. The strings last until the call that gives them returns. `function' and `rule' may be
  * empty. `extension' is not 0 where only an instruction of an extension the host does not offer
