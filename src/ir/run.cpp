@@ -334,6 +334,7 @@ std::optional<Word> evaluate(const Function& function, const Instruction& each,
     const int lane = each.extra;
     switch (each.op) {
         case Op::constant:
+        case Op::place:  // here everything is placed at 0
             return Word{cut(static_cast<Bits>(each.immediate), bits)};
         case Op::add:
         case Op::sub:

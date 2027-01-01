@@ -43,6 +43,52 @@ my_longjmp:
     .cfi_endproc
 .size my_longjmp, .-my_longjmp
 
+// The way out of an unwinder as GCC writes it (`__builtin_eh_return`): the stack pointer is moved by
+// what a register says, and by nothing where the function returns: (buffer, value, whether it goes).
+.macro back_as_it_was
+    ldr x5, [x0, #104]
+    mov x6, sp
+    sub x5, x5, x6
+    ldp x19, x20, [x0, #0]
+    ldp x21, x22, [x0, #16]
+    ldp x23, x24, [x0, #32]
+    ldp x25, x26, [x0, #48]
+    ldp x27, x28, [x0, #64]
+    ldp d8, d9, [x0, #112]
+    ldp d10, d11, [x0, #128]
+    ldp d12, d13, [x0, #144]
+    ldp d14, d15, [x0, #160]
+    ldp x29, x6, [x0, #80]
+.endm
+.globl my_unwound
+.type my_unwound, %function
+my_unwound:
+    .cfi_startproc
+    mov x4, x2
+    cbz x2, 1f
+    back_as_it_was
+1:  mov x0, x1
+    cbz x4, 2f
+    add sp, sp, x5
+    br x6
+2:  ret
+    .cfi_endproc
+.size my_unwound, .-my_unwound
+// And as it did before: the same instructions go and return.
+.globl my_unwound_before
+.type my_unwound_before, %function
+my_unwound_before:
+    .cfi_startproc
+    mov x5, x2
+    cbz x2, 1f
+    back_as_it_was
+    mov x30, x6
+1:  mov x0, x1
+    add sp, sp, x5
+    ret
+    .cfi_endproc
+.size my_unwound_before, .-my_unwound_before
+
 // A switch upon cases below 0, as GCC writes it: the index is what the addition leaves where it
 // carries, and the flag it sets bounds it.
 .globl below

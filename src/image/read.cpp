@@ -310,18 +310,25 @@ std::optional<std::vector<Frames::Entry>> search_table(const Bytes& memory, std:
 
 struct Gathered {
     Image image;
-    std::unordered_map<std::string, std::uint64_t> defined;  // the dynamic names the image defines
-    std::unordered_map<std::string, std::uint32_t> numbers;
-    std::unordered_map<std::uint64_t, std::string> names;  // of addresses, by symbols
+    std::unordered_map<std::string, std::uint32_t> numbers;       // of the imports
+    std::unordered_map<std::uint32_t, std::uint32_t> import_at;   // by the symbol's number
+    std::unordered_map<std::uint32_t, Definition> definition_at;  // likewise
+    std::unordered_map<std::string, std::uint32_t> weak;          // numbers of the weak names
+    std::unordered_map<std::uint64_t, std::string> names;         // of addresses, by symbols
     std::string wrong;  // the first thing that did not hold while walking
 };
 
-std::uint32_t import_of(Gathered& gathered, std::string_view name, bool weak, bool object) {
+std::uint32_t import_of(Gathered& gathered, std::string_view name, std::string_view version,
+                        bool weak, bool object) {
     const auto [at, made] =
-        gathered.numbers.try_emplace(std::string{name},
+        gathered.numbers.try_emplace(std::format("{}@{}", name, version),
                                      static_cast<std::uint32_t>(gathered.image.imports.size()));
     if (made)
-        gathered.image.imports.push_back({std::string{name}, weak, object});
+        gathered.image.imports.push_back({.name = std::string{name},
+                                          .weak = weak,
+                                          .object = object,
+                                          .version = std::string{version},
+                                          .own = {}});
     return at->second;
 }
 
@@ -433,12 +440,20 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
                 auto& into = *static_cast<Gathered*>(context);
                 if (!*entry->name)
                     return;
+                const std::string_view version = entry->version ? entry->version : "";
                 if (!entry->defined) {
-                    import_of(into, entry->name, entry->weak != 0, entry->kind == kObjectSymbol);
+                    into.import_at[entry->number] =
+                        import_of(into, entry->name, version, entry->weak != 0,
+                                  entry->kind == kObjectSymbol);
                     return;
                 }
+                const Definition made{.address = entry->value, .weak = entry->weak != 0};
+                into.definition_at[entry->number] = made;
+                if (!version.empty())
+                    into.image.defined.try_emplace(std::format("{}@{}", entry->name, version),
+                                                   made);
                 if (!entry->hidden)
-                    into.defined.try_emplace(entry->name, entry->value);
+                    into.image.defined.try_emplace(entry->name, made);
                 if (entry->kind == kFunctionSymbol && into.image.in_code(entry->value) &&
                     !entry->hidden) {
                     into.image.exports.push_back({entry->name, entry->value});
@@ -473,11 +488,23 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
                 if (entry->symbol && !*entry->symbol)
                     made.absolute = true;
                 else if (entry->symbol) {
-                    if (const auto found = into.defined.find(entry->symbol);
-                        found != into.defined.end())
-                        made.value = found->second + entry->addend;
-                    else
-                        made.import_index = import_of(into, entry->symbol, false, false);
+                    const auto own = into.definition_at.find(entry->number);
+                    const auto other = into.import_at.find(entry->number);
+                    if (own != into.definition_at.end()) {
+                        made.value = own->second.address + entry->addend;
+                        if (own->second.weak && image.defined.contains(entry->symbol)) {
+                            const auto [at, is_new] =
+                                into.weak.try_emplace(entry->symbol, static_cast<std::uint32_t>(
+                                                                         image.weak.size()));
+                            if (is_new)
+                                image.weak.emplace_back(entry->symbol);
+                            made.weak = at->second;
+                        }
+                    } else {
+                        made.import_index = other != into.import_at.end()
+                                                ? other->second
+                                                : import_of(into, entry->symbol, "", false, false);
+                    }
                 }
                 image.pointers.push_back(made);
             },
@@ -578,7 +605,6 @@ std::expected<Image, Refusal> read(std::span<const std::byte> bytes, bool record
         image.functions.push_back(std::move(function));
     }
     gathered.image.names = std::move(gathered.names);
-    gathered.image.defined = std::move(gathered.defined);
     return std::move(gathered.image);
 }
 

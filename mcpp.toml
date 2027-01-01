@@ -20,7 +20,7 @@ kind = "lib"
 
 [dependencies]
 # The reader of the image format: its names, its relocations and its note.
-mcpplibs.openkal-ld = { version = "0.10.7", features = ["ledger"] }
+mcpplibs.openkal-ld = { git = "https://github.com/openkal-org/openkal-image", rev = "f9df16ccc6930b79cc5ad5836d13ab812ec6ca20", features = ["ledger"] }
 
 [dev-dependencies]
 mcpplibs.mtest = "0.11.7"

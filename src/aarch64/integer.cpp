@@ -304,7 +304,7 @@ bool Lifter::data_immediate(std::uint32_t word) {
     const bool wide = bit(word, 31);
     const auto type = width(wide);
     const auto rd = field(word, 4, 0), rn = field(word, 9, 5);
-    const auto pc = context_.base + real_of(now_);
+    const auto pc = real_of(now_);
     switch (field(word, 25, 23)) {
         case 0:
         case 1:
@@ -313,7 +313,7 @@ bool Lifter::data_immediate(std::uint32_t word) {
                 const auto value = bit(word, 31) ? (pc & ~std::uint64_t{0xfff}) +
                                                        static_cast<std::uint64_t>(offset * 4096)
                                                  : pc + static_cast<std::uint64_t>(offset);
-                set(rd, i64(static_cast<std::int64_t>(value)));
+                set(rd, placed_at(value));
                 return true;
             }
         case 2:

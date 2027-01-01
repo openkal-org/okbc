@@ -88,9 +88,29 @@ Alignment above 16, a variable of another image, the initial-exec and local-exec
 and the reason says which; so is a program with thread-local variables of its own, which reaches them at offsets fixed
 in its code.
 
-What this front end does not give: signals are those of openkal, which has none; and a library loaded while the
-program runs (`dlopen`) is not there, as every part of the module is given when it is translated. Python's extension
-modules are such libraries.
+What this front end does not give: signals are those of openkal, which has none.
+
+## A library that is opened
+
+A library that the program opens as it runs (`dlopen`) is an image of its own, a `.so` made into one by `--to oke`, and
+is translated by itself ([spec/module.md](spec/module.md), M-22 to M-28). Its translation does not depend on the program:
+it is made once, kept under the library's own digest and used by every program.
+
+- Its addresses are counted from where it is placed, an imported constant. An instance of a module has one place, so a
+  second placement is a second instance of the same compiled module.
+- The words of a task that a module keeps in globals (the vector arguments beyond the first, the frame, the link) are
+  each module's own, and are handed over where a call goes from one image into another. Shared by all modules, which an
+  engine takes as exported globals, they made programs slower that open nothing: by 5 to 58 % in WebKit and by 7 to 29 %
+  in Firefox.
+- A call through a pointer looks the address up in the map of its own image, as before. What is not there goes through
+  one more function, which finds the image in a table by the address; so a program pays nothing for libraries until it
+  calls one.
+- A jump out of activations goes through both (C++ exceptions, `longjmp`): the exception of WebAssembly is one tag,
+  which the program exports.
+
+Opening a library that the worker has compiled takes 0.2 to 0.6 ms in Node. Python 3.15 of Alpine Linux with 58
+extension modules, each translated by itself, begins and imports ten of them in 190 ms the first time and in 67 to 90 ms
+later.
 
 ## One output
 
@@ -250,7 +270,9 @@ the time in WebKit. The module of clangd is 3.9 % larger with the checks.
 `setjmp` and `longjmp`, C++ exceptions, thread exit and a walk of the stack leave activations or come back into one.
 The image shows where: after a call of a function that saves the registers, and at the landing pads that its unwinding
 tables name. A function with such places catches the module's one exception ([spec/module.md](spec/module.md), M-13)
-and begins again at the place, keeping the registers a call keeps as variables. The frame pointer and the return address
+and begins again at the place, keeping the registers a call keeps as variables. The instruction that leaves is known by
+the stack pointer: it was read from memory with the target, as `longjmp` and LLVM's unwinder do, or moved by an amount
+that only a register tells, as GCC's does, and then it leaves where that amount is not 0. The frame pointer and the return address
 are handed on as words of the task only where the image has landing pads or a function that saves every register, as an
 unwinder's does, so that a walk of the frames of the stack finds them.
 

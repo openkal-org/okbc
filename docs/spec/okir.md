@@ -38,6 +38,7 @@ of it is left out, and an edge does not write it.
 | | |
 |---|---|
 | `const` | the bits given; of an `i32`, the lower half |
+| `place` `i64 n` | *n* past where the image is placed: an address of an image that says where it lies only once it runs |
 | `add` `sub` `mul` `div.s` `div.u` `and` `or` `xor` `shl` `shr.s` `shr.u` `rotr` | two integers of one type |
 | `mul_high.s` `mul_high.u` | the upper half of the product |
 | `clz` `ctz` `byte_swap` `bit_reverse` `popcount` | one integer; `clz` and `ctz` of 0 are the width |

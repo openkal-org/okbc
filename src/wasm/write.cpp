@@ -13,7 +13,9 @@ namespace {
 
 using ir::Type;
 
-constexpr std::uint32_t kStarted = 0, kRoom = 1, kBase = 2, kEnd = 3, kEntry = 4, kFirstSlot = 5;
+// The globals: those the runner gives, `okbc.at` among them for a library alone; then the module's:
+// three that say where the image lies, the words of the task (`ir::word`), and a few more.
+constexpr std::uint32_t kStarted = 0, kRoom = 1, kAt = 2;
 constexpr std::uint64_t kMostPages = 65536;
 
 std::string escaped(std::string_view text) {
@@ -53,22 +55,33 @@ std::vector<std::byte> map_of(const std::map<std::uint64_t, std::uint32_t>& call
 // multiple of 4 turns into a number past every function, and so reads, as every number past them
 // does, a word of the map with no bit. The bit of the address is moved to the top, above the bits
 // of the functions before it, and those left are counted.
-ir::Function slot_of(std::uint64_t low, std::uint64_t span, std::uint64_t map) {
+//
+// Where other images may have come, `elsewhere` is the element of the function that calls them, and
+// `asked` the word it finds the address in.
+struct Elsewhere {
+    std::uint32_t element{0}, asked{0};
+};
+ir::Function slot_of(std::uint64_t low, std::uint64_t span, std::uint64_t map, bool placed,
+                     std::optional<Elsewhere> elsewhere) {
     using ir::Op;
     ir::Builder build{"okbc.slot", {.takes = {Type::i64}, .gives = {Type::i32}}};
     const auto wide = [&](std::uint64_t value) {
         return build.constant(Type::i64, static_cast<std::int64_t>(value));
     };
     const auto small = [&](std::uint32_t value) { return build.constant(Type::i32, value); };
+    const auto at = [&](std::uint64_t address) {
+        return placed ? build.make(Op::place, Type::i64, {}, static_cast<std::int64_t>(address))
+                      : wide(address);
+    };
     const auto two = [&](Op op, ir::Value one, ir::Value other) {
         return build.make(op, build.type_of(one), {one, other});
     };
-    const auto turned = two(Op::rotr, two(Op::sub, build.parameter(0, 0), wide(low)), wide(2));
+    const auto turned = two(Op::rotr, two(Op::sub, build.parameter(0, 0), at(low)), wide(2));
     const auto past = wide(span / 4);
     const auto word = build.make(Op::select, Type::i64,
                                  {build.make(Op::lt_u, Type::i32, {turned, past}), turned, past});
     const auto entry =
-        two(Op::add, wide(map),
+        two(Op::add, at(map),
             two(Op::bit_and, two(Op::shr_u, word, wide(2)), wide(~std::uint64_t{7})));
     const auto shift =
         two(Op::bit_xor, build.make(Op::trunc, Type::i32, {word}), small(0xffffffffu));
@@ -77,25 +90,42 @@ ir::Function slot_of(std::uint64_t low, std::uint64_t span, std::uint64_t map) {
     const auto element = two(Op::add, build.make(Op::load, Type::i32, {entry}, 4, 4),
                              build.make(Op::popcount, Type::i32, {up_to}));
     const auto found = build.make(Op::lt_s, Type::i32, {up_to, small(0)});
-    build.give({{build.make(Op::select, Type::i32,
-                            {found, two(Op::sub, element, small(1)), small(0xffffffffu)})}});
+    const auto own = two(Op::sub, element, small(1));
+    if (!elsewhere) {
+        build.give({{build.make(Op::select, Type::i32, {found, own, small(0xffffffffu)})}});
+        return std::move(build).finish();
+    }
+    const auto here = build.block(), away = build.block();
+    build.branch(found, here, away);
+    build.open(here);
+    build.give({{own}});
+    build.open(away);
+    build.act(Op::slot_set, Type::i64, {build.parameter(0, 0)}, elsewhere->asked);
+    build.give({{small(elsewhere->element)}});
     return std::move(build).finish();
+}
+
+std::string hexadecimal(std::span<const std::uint8_t> bytes) {
+    std::string out;
+    for (const auto byte : bytes)
+        out += std::format("{:02x}", byte);
+    return out;
 }
 
 std::string said(const Layout& layout, const ir::Module& program,
                  const std::vector<std::string>& needs) {
     std::string out = std::format("{{\"format\":1,\"okbc\":\"{}\",\"translation\":{},\"sha256\":\"",
                                   escaped(layout.version), layout.translation);
-    for (const auto byte : layout.digest)
-        out += std::format("{:02x}", byte);
+    out += hexadecimal(layout.digest);
     out += std::format("\",\"base\":{},\"end\":{},\"entry\":{},\"stop\":{},\"imports\":[",
                        layout.base, layout.end, layout.entry, kStop);
     for (std::size_t i = 0; i < program.imports.size(); ++i)
         out += std::format("{}\"{}\"", i ? "," : "", escaped(program.imports[i].name));
     out += "],\"libraries\":[";
     for (std::size_t i = 0; i < layout.libraries.size(); ++i)
-        out += std::format("{}{{\"name\":\"{}\",\"at\":{}}}", i ? "," : "",
-                           escaped(layout.libraries[i].first), layout.libraries[i].second);
+        out += std::format("{}{{\"name\":\"{}\",\"at\":{},\"sha256\":\"{}\"}}", i ? "," : "",
+                           escaped(layout.libraries[i].name), layout.libraries[i].at,
+                           hexadecimal(layout.libraries[i].digest));
     out += "],\"weak\":[";
     for (std::size_t i = 0; i < layout.weak.size(); ++i) {
         out +=
@@ -107,16 +137,141 @@ std::string said(const Layout& layout, const ir::Module& program,
     out += "],\"needs\":[";
     for (std::size_t i = 0; i < needs.size(); ++i)
         out += std::format("{}\"{}\"", i ? "," : "", needs[i]);
-    out += "]}";
+    out += "]";
+    if (layout.opens)
+        out += ",\"opens\":true";
+    if (layout.library)
+        out += std::format(",\"library\":\"{}\"", escaped(layout.soname));
+    if (layout.library || !layout.bound.empty() || !layout.needed.empty()) {
+        out += ",\"needed\":[";
+        for (std::size_t i = 0; i < layout.needed.size(); ++i)
+            out += std::format("{}\"{}\"", i ? "," : "", escaped(layout.needed[i]));
+        out += "],\"bound\":[";
+        for (std::size_t i = 0; i < layout.bound.size(); ++i) {
+            const auto& each = layout.bound[i];
+            out += std::format("{}{{\"name\":\"{}\",{}", i ? "," : "", escaped(each.name),
+                               each.weak ? "\"weak\":true," : "");
+            if (!each.version.empty())
+                out += std::format("\"version\":\"{}\",", escaped(each.version));
+            if (each.own)
+                out += std::format("\"own\":{},", *each.own);
+            out += "\"at\":[";
+            for (std::size_t k = 0; k < each.words.size(); ++k)
+                out += std::format("{}{}", k ? "," : "", each.words[k]);
+            out += "]}";
+        }
+        out += "]";
+    }
+    out += "}";
     return out;
+}
+
+// What a call passes to another image of the process, beside its arguments and the address: the
+// words of the task that it goes by there, and the room that is left. It gives back the two
+// results and the vectors that hold one.
+struct Crossing {
+    static constexpr std::uint32_t arguments = 10, address = 10, thread = 11, frame = 12, link = 13,
+                                   resume = 14, room = 15, vectors = 16, count = 24, given = 4;
+    // What the two functions it goes by take of the engine's stack, as `room` counts.
+    static constexpr std::uint32_t cost = 1536;
+    static ir::Signature shape() {
+        ir::Signature out;
+        out.takes.assign(room, Type::i64), out.takes.push_back(Type::i32);
+        out.takes.insert(out.takes.end(), count - vectors, Type::v128);
+        out.gives.assign(2, Type::i64), out.gives.insert(out.gives.end(), given, Type::v128);
+        return out;
+    }
+};
+
+// What the two functions of a crossing go by: the globals, and what they call.
+struct Crosses {
+    std::uint32_t first_slot{0}, here{0}, asked{0};
+    std::uint32_t type{0}, internal{0};  // of `okbc.arrive`, and of a function of the image
+    std::uint32_t reach{0}, slot_of{0};  // the runner's import, and the helper of the module
+    std::uint32_t element{0};            // of `okbc.elsewhere`
+    std::uint8_t table{0}, images{1};    // of the functions of the image, and of the images
+    bool resumes{false};                 // the module has the word of a record to go on from
+    std::uint32_t word(std::int64_t which) const {
+        return first_slot + static_cast<std::uint32_t>(which);
+    }
+};
+
+// `okbc.elsewhere`: a function of the module's signature that calls the one at the address that was
+// asked last, in the image that lies there: by the table of the images, in which each has its
+// `okbc.arrive` at its number. Where this instance's thread does not have that image yet, the
+// runner is asked for it.
+Code elsewhere_of(const Crosses& by) {
+    constexpr std::uint32_t kNumber = Crossing::arguments, kHere = kNumber + 1;
+    Code code;
+    code.u(1), code.u(2), code.byte(0x7f);
+    const auto get = [&](std::uint32_t local) { code.byte(0x20), code.u(local); };
+    const auto global = [&](std::uint32_t which) { code.byte(0x23), code.u(which); };
+    global(by.asked), code.op({0x42, 32, 0x88, 0x42, 0, 0x52, 0x04, 0x40, 0x00, 0x0b});
+    // The number of the image in that part of the memory, 256 KiB each.
+    global(by.asked), code.op({0xa7, 0x41, 18, 0x76, 0x41, 1, 0x74});
+    code.op({0x2f, 0x01}), code.u(ir::low::images), code.byte(0x22), code.u(kNumber);
+    code.op({0xfc, 16, by.images, 0x4f});  // not less than table.size
+    code.op({0x04, 0x7f, 0x41, 1, 0x05}), get(kNumber), code.op({0x25, by.images, 0xd1, 0x0b});
+    code.op({0x04, 0x40}), get(kNumber), code.byte(0x10), code.u(by.reach), code.byte(0x0b);
+    global(by.here), code.byte(0x21), code.u(kHere);
+    for (std::uint32_t i = 0; i < Crossing::arguments; ++i)
+        get(i);
+    global(by.asked), global(by.word(ir::word::thread)), global(by.word(ir::word::frame)),
+        global(by.word(ir::word::link));
+    if (by.resumes) {
+        global(by.word(ir::word::resume));
+        code.op({0x42, 0, 0x24}), code.u(by.word(ir::word::resume));
+    } else {
+        code.op({0x42, 0});
+    }
+    get(kHere), code.byte(0x41), code.s(Crossing::cost), code.byte(0x6b);
+    for (std::uint32_t k = Crossing::vectors; k < Crossing::count; ++k)
+        global(by.word(ir::word::vectors + k - Crossing::vectors));
+    get(kNumber), code.byte(0x11), code.u(by.type), code.byte(by.images);
+    for (std::uint32_t k = Crossing::given; k-- > 0;)
+        code.byte(0x24), code.u(by.word(ir::word::vectors + k));
+    get(kHere), code.byte(0x24), code.u(by.here);
+    code.byte(0x0b);
+    return code;
+}
+
+// `okbc.arrive`: what comes from another image, called here.
+Code arrive_of(const Crosses& by) {
+    constexpr std::uint32_t kElement = Crossing::count;
+    Code code;
+    code.u(1), code.u(1), code.byte(0x7f);
+    const auto get = [&](std::uint32_t local) { code.byte(0x20), code.u(local); };
+    const auto hold = [&](std::uint32_t local, std::uint32_t which) {
+        get(local), code.byte(0x24), code.u(which);
+    };
+    hold(Crossing::thread, by.word(ir::word::thread));
+    hold(Crossing::frame, by.word(ir::word::frame));
+    hold(Crossing::link, by.word(ir::word::link));
+    if (by.resumes)
+        hold(Crossing::resume, by.word(ir::word::resume));
+    hold(Crossing::room, by.here);
+    for (std::uint32_t k = Crossing::vectors; k < Crossing::count; ++k)
+        hold(k, by.word(ir::word::vectors + k - Crossing::vectors));
+    for (std::uint32_t i = 0; i < Crossing::arguments; ++i)
+        get(i);
+    // An address where nothing of this image is to be called ends the program.
+    get(Crossing::address), code.byte(0x10), code.u(by.slot_of), code.byte(0x22), code.u(kElement);
+    code.byte(0x41), code.s(static_cast<std::int32_t>(by.element));
+    code.op({0x46, 0x04, 0x40, 0x00, 0x0b});
+    get(kElement), code.byte(0x11), code.u(by.internal), code.byte(by.table);
+    for (std::uint32_t k = 0; k < Crossing::given; ++k)
+        code.byte(0x23), code.u(by.word(ir::word::vectors + k));
+    code.byte(0x0b);
+    return code;
 }
 
 // `okbc.enter(address, first, second, stack, thread)`: the function at the address, called through
 // the table. Where the program can begin a copy of itself it goes by `run`.
-Code enter_of(std::uint32_t type, std::uint32_t slot_of, std::optional<std::uint32_t> run) {
+Code enter_of(std::uint32_t first_slot, std::uint32_t type, std::uint32_t slot_of,
+              std::uint8_t table, std::optional<std::uint32_t> run) {
     constexpr std::uint32_t kAddress = 0, kFirst = 1, kSecond = 2, kStack = 3, kThread = 4;
-    const auto global = [](std::int64_t word) {
-        return kFirstSlot + static_cast<std::uint32_t>(word);
+    const auto global = [&](std::int64_t word) {
+        return first_slot + static_cast<std::uint32_t>(word);
     };
     Code code;
     code.u(0);
@@ -135,7 +290,7 @@ Code enter_of(std::uint32_t type, std::uint32_t slot_of, std::optional<std::uint
         code.byte(0x10), code.u(*run);
     } else {
         code.byte(0x10), code.u(slot_of);
-        code.byte(0x11), code.u(type), code.byte(0);
+        code.byte(0x11), code.u(type), code.byte(table);
     }
     code.op({0x1a, 0x0b});  // x1 is not given
     return code;
@@ -144,7 +299,7 @@ Code enter_of(std::uint32_t type, std::uint32_t slot_of, std::optional<std::uint
 // What `run` goes by: the helper and the type of a call through the table, the runner's import that
 // begins a copy and the address the program has of what stands for it, and the global of the room.
 struct Runs {
-    std::uint32_t type{0}, slot_of{0}, begins{0}, room{0};
+    std::uint32_t type{0}, slot_of{0}, begins{0}, room{0}, resume{0};
     std::uint64_t copy{0};
 };
 
@@ -197,7 +352,7 @@ Code run_of(const Runs& by) {
     code.stops();
     code.op({0x06, 0x40});  // in the loop: try
     get(kAnew), code.op({0x04, 0x40});
-    get(kNext), code.byte(0x24), code.u(kFirstSlot + ir::word::resume);
+    get(kNext), code.byte(0x24), code.u(by.resume);
     for (int i = 0; i < 10; ++i)
         wide(0);
     address(kNext), code.byte(0x28), code.u(2), code.u(0);
@@ -340,7 +495,6 @@ struct Writing::State {
     std::uint32_t next{0};  // the one to be written next
     std::map<std::uint64_t, std::uint32_t> callable;
     std::vector<ir::Data> segments;  // the data, the map of the table last
-    std::uint32_t least_map{0};
     ir::Module helpers_of_module;
     Helpers helpers;
     std::uint32_t slot_function{0};
@@ -359,17 +513,41 @@ struct Writing::State {
     std::vector<std::pair<std::uint32_t, std::uint32_t>>
         exports;  // the exports' functions and the ones they call
 
-    // The task's words are globals from `kFirstSlot` on (`ir::word`); after them the least room a
+    // The task's words are globals from `first_slot()` on (`ir::word`); after them the least room a
     // runner gives each instance, past the most any one function takes, and the room left, counted
     // in a global of the module's own: an engine reaches an imported one by a pointer.
     std::uint32_t words() const {
-        return layout.copying ? ir::word::with_resumption : ir::word::plain;
+        return copies() ? ir::word::with_resumption : ir::word::plain;
+    }
+    // Where the program can begin a copy of itself, whichever of its images asks for it.
+    bool copies() const {
+        return layout.copying.has_value() || (layout.library && layout.copies);
+    }
+    // Where there may be other images than this.
+    bool shares() const {
+        return layout.opens || layout.library;
+    }
+    std::uint32_t base_global() const {
+        return layout.library ? kAt + 1 : kAt;
+    }
+    std::uint32_t first_slot() const {
+        return base_global() + 3;
     }
     std::uint32_t least_global() const {
-        return kFirstSlot + words();
+        return first_slot() + words();
     }
     std::uint32_t here_global() const {
         return least_global() + 1;
+    }
+    std::uint32_t asked_global() const {  // the address a call goes elsewhere for
+        return here_global() + 1;
+    }
+    // The table of the image's functions: the first, but where the images' is imported before it.
+    std::uint8_t table() const {
+        return layout.library ? 1 : 0;
+    }
+    std::optional<std::uint32_t> placed() const {
+        return layout.library ? std::optional{kAt} : std::nullopt;
     }
 
     std::uint32_t type_of(const ir::Signature& signature) {
@@ -379,13 +557,13 @@ struct Writing::State {
         types.push_back(signature);
         return static_cast<std::uint32_t>(types.size() - 1);
     }
-    // The imports of the program, then the runner's that makes a call somewhere else; the functions
-    // after them.
+    // The imports of the program, then the runner's that makes a call somewhere else and the one
+    // that has an image come to this thread; the functions after them.
     std::uint32_t named() const {
         return static_cast<std::uint32_t>(all.imports.size());
     }
     std::uint32_t imports() const {
-        return named() + 1;
+        return named() + 1 + shares();
     }
     // After the module's functions: `okbc.enter`, its start function, the two of a call handed on;
     // where copies are made, `okbc.run` and those that write records.
@@ -399,10 +577,12 @@ struct Writing::State {
     // The body of function `f`, lowered, and what is noted of it.
     std::expected<void, ir::Problem> write(std::uint32_t f, const ir::Function& function,
                                            Made& out) const {
-        const Indices indices{.first_slot = kFirstSlot,
+        const Indices indices{.first_slot = first_slot(),
                               .imports = imports(),
                               .slot_of = imports() + slot_function,
-                              .record = after(5)};
+                              .record = after(5),
+                              .table = table(),
+                              .placed = placed()};
         // A body asks for the type of a call through an address: one of the module's signatures,
         // all of which have their types from the beginning.
         bool unknown = false;
@@ -449,7 +629,7 @@ struct Writing::State {
                 of.direct.push_back(each.callee);
             if (each.op == ir::Op::call_indirect)
                 of.through = true;
-            if (each.op == ir::Op::constant && each.type == Type::i64)
+            if ((each.op == ir::Op::constant || each.op == ir::Op::place) && each.type == Type::i64)
                 if (const auto found = callable.find(static_cast<std::uint64_t>(each.immediate));
                     found != callable.end())
                     out.taken.push_back(found->second);
@@ -505,7 +685,13 @@ Writing::Writing(ir::Module declared, Layout given) : state_{std::make_shared<St
     // The helpers, after the functions; the last of them reads the map, and every call through an
     // address asks it.
     state.helpers_of_module = helper_module();
-    state.helpers_of_module.functions.push_back(slot_of(low, span, map_at));
+    state.helpers_of_module.functions.push_back(
+        slot_of(low, span, map_at, layout.library,
+                state.shares()
+                    ? std::optional{Elsewhere{.element =
+                                                  static_cast<std::uint32_t>(state.callable.size()),
+                                              .asked = state.asked_global() - state.first_slot()}}
+                    : std::nullopt));
     state.helpers = {.index = {}, .functions = state.own, .features = layout.features};
     for (std::uint32_t i = 0; i < state.helpers_of_module.functions.size(); ++i)
         state.helpers.index[state.helpers_of_module.functions[i].name] = i;
@@ -648,11 +834,12 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     }
 
     // The tag of what leaves activations from the middle: (address, sp, x0, x1).
-    const bool leaves = state.leaves, copies = layout.copying.has_value();
+    const bool shares = state.shares(), leaves = state.leaves || shares, copies = state.copies(),
+               second_tag = copies || shares;
     const auto tag_type =
         leaves || copies ? state.type_of({{Type::i64, Type::i64, Type::i64, Type::i64}, {}}) : 0;
     // And that of a copy of the program passing: (where its last record is).
-    const auto copy_type = copies ? state.type_of({{Type::i64}, {}}) : 0;
+    const auto copy_type = second_tag ? state.type_of({{Type::i64}, {}}) : 0;
     const ir::Signature enter_shape{{Type::i64, Type::i64, Type::i64, Type::i64, Type::i64},
                                     {Type::i64}};
     const ir::Signature start_shape{}, renew_shape{{Type::i32}, {}};
@@ -660,20 +847,22 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     ir::Signature handed_shape = internal;
     handed_shape.takes.push_back(Type::i32);
 
-    const auto named = state.named(), deeper = named, imports = state.imports();
+    const auto named = state.named(), deeper = named, reach = named + 1, imports = state.imports();
+    const auto first_slot = state.first_slot();
+    const auto placed = state.placed();
     const auto functions = static_cast<std::uint32_t>(all.functions.size());
     const auto enter = imports + functions, start = enter + 1, hand_on = start + 1,
                continue_at = hand_on + 1;
-    const auto added = 5 + (copies ? 1 + kRecordFunctions : 0);
+    const auto added = 5 + (copies ? 1 + kRecordFunctions : 0) + (shares ? 2 : 0);
     const auto renew = enter + added - 1;  // behind all others
+    const auto arrive = renew - 1, elsewhere = renew - 2;
     const auto deeper_type = state.type_of({{Type::i64}, {}});
+    if (shares)  // what has a name is called from other images, whose calls are not seen here
+        for (const auto& [name, each] : layout.defined)
+            if (const auto found = state.callable.find(each.address); found != state.callable.end())
+                state.taken.insert(found->second);
     const auto taken = costs(all, state.own, state.callable, state.segments, state.calls,
                              state.taken, state.frames, state.slot_function);
-
-    // The element of the table of each address.
-    std::map<std::uint64_t, std::uint32_t> element;
-    for (std::uint32_t at = 0; const auto& [address, function] : state.callable)
-        element[address] = at++;
 
     // The bodies, each made as it goes in and let go of as it is.
     std::uint32_t least = 4096;
@@ -696,13 +885,16 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
                 for (std::uint32_t r = 0; r < all.functions[f].signature.gives.size(); ++r)
                     places.gives.push_back(r);
             }
+            Code address;
+            address.address(all.functions[f].address, placed);
             bodies.push_back(with_room(body, parameters, places, taken[f], state.here_global(),
-                                       element.at(all.functions[f].address), hand_on));
+                                       address, hand_on));
         }
         body = {};
     }
-    bodies.push_back(enter_of(state.type_of(internal), imports + state.slot_function,
-                              copies ? std::optional{state.run_function()} : std::nullopt));
+    bodies.push_back(enter_of(first_slot, state.type_of(internal), imports + state.slot_function,
+                              state.table(),
+                              layout.copying ? std::optional{state.run_function()} : std::nullopt));
 
     // The data: passive segments. `okbc.renew(first)` makes the instance as a new one is and, for
     // the first over a memory, writes them; the start function calls it.
@@ -717,7 +909,7 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     renews.byte(0x23), renews.u(kRoom), renews.byte(0x24),
         renews.u(state.here_global());  // what the runner gives this instance
     renews.op({0x42, 0x7f, 0x24}),
-        renews.u(kFirstSlot + ir::word::monitor_address);  // no address is watched
+        renews.u(first_slot + ir::word::monitor_address);  // no address is watched
     if (!segments.empty()) {
         renews.op({0x20, 0x00, 0x04, 0x40});
         for (std::size_t i = 0; i < segments.size(); ++i) {
@@ -726,7 +918,7 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
             data.u(segment.bytes.size());
             for (const auto byte : segment.bytes)
                 data.byte(std::to_integer<std::uint8_t>(byte));
-            renews.byte(0x41), renews.s(static_cast<std::int32_t>(segment.address));
+            renews.address(segment.address, placed);
             renews.op({0x41, 0, 0x41}), renews.s(static_cast<std::int32_t>(segment.bytes.size()));
             renews.op({0xfc, 8}), renews.u(i), renews.byte(0);
         }
@@ -734,24 +926,29 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     }
     renews.byte(0x0b);
     bodies.push_back(std::move(begins));
-    const Words words{.first = kFirstSlot, .count = state.words()};
+    const Words words{.first = first_slot, .count = state.words()};
     bodies.push_back(deeper_enter(words, deeper, leaves, copies));
-    bodies.push_back(
-        continued(words, state.type_of(internal), leaves, copies, kRoom, state.here_global()));
+    bodies.push_back(continued(words, state.type_of(internal), imports + state.slot_function,
+                               state.table(), leaves, copies, kRoom, state.here_global()));
     ir::Signature run_shape = internal;
     run_shape.takes.push_back(Type::i64);
+    Code none;  // of a function that nothing calls
+    none.op({0x00, 0x00, 0x0b});
     if (copies) {
-        const auto& copying = *layout.copying;
-        bodies.push_back(run_of({.type = state.type_of(internal),
-                                 .slot_of = imports + state.slot_function,
-                                 .begins = copying.number,
-                                 .room = state.here_global(),
-                                 .copy = copying.address}));
+        // A library begins no copy, and none is made anew from it: the program does both.
+        const auto copying = layout.copying.value_or(Copying{});
+        bodies.push_back(
+            layout.library
+                ? none
+                : run_of({.type = state.type_of(internal),
+                          .slot_of = imports + state.slot_function,
+                          .begins = copying.number,
+                          .room = state.here_global(),
+                          .resume = static_cast<std::uint32_t>(first_slot + ir::word::resume),
+                          .copy = copying.address}));
         for (std::uint32_t which = 0; which < kRecordFunctions; ++which) {
             if (!state.records[which]) {
-                Code none;
-                none.op({0x00, 0x00, 0x0b});
-                bodies.push_back(std::move(none));
+                bodies.push_back(none);
             } else if (which < 2 * kMostHeld + 1) {
                 bodies.push_back(which < kMostHeld ? record_of(which + 1, true)
                                                    : record_of(which - kMostHeld, false));
@@ -760,25 +957,39 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
             }
         }
         // What a runner calls by name goes by `run` as well.
-        for (const auto& [f, callee] : state.exports) {
+        for (const auto& [f, callee] : layout.library ? decltype(state.exports){} : state.exports) {
             Code wrapper;
             wrapper.u(0);
             for (std::uint32_t i = 0; i < 8; ++i)
                 wrapper.byte(0x20), wrapper.u(i);
-            wrapper.op({0x42, 0x00, 0x20, 0x08, 0x42});
-            wrapper.s(static_cast<std::int64_t>(all.functions[callee].address));
+            wrapper.op({0x42, 0x00, 0x20, 0x08});
+            wrapper.address_wide(all.functions[callee].address, placed);
             wrapper.byte(0x10), wrapper.u(state.run_function());
             wrapper.op({0x1a, 0x0b});
             bodies[f] = std::move(wrapper);
         }
     }
 
+    const Crosses crosses{.first_slot = first_slot,
+                          .here = state.here_global(),
+                          .asked = state.asked_global(),
+                          .type = shares ? state.type_of(Crossing::shape()) : 0,
+                          .internal = state.type_of(internal),
+                          .reach = reach,
+                          .slot_of = imports + state.slot_function,
+                          .element = static_cast<std::uint32_t>(state.callable.size()),
+                          .table = state.table(),
+                          .images = static_cast<std::uint8_t>(1 - state.table()),
+                          .resumes = copies};
+    if (shares)
+        bodies.push_back(elsewhere_of(crosses)), bodies.push_back(arrive_of(crosses));
     bodies.push_back(std::move(renews));
 
     Code import_section;
-    import_section.u(imports + 3);
+    import_section.u(imports + 3 + (layout.library ? 4 : 0));
     {
-        const auto pages = (layout.end + 65535) / 65536;
+        // A library is placed in a memory that has room for it.
+        const auto pages = layout.library ? 1 : (layout.end + 65535) / 65536;
         import_section.name("okbc"), import_section.name("memory");
         import_section.op({0x02, 0x03});  // shared, with a most
         import_section.u(pages), import_section.u(kMostPages);
@@ -789,10 +1000,25 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     }
     import_section.name("okbc"), import_section.name("deeper");
     import_section.byte(0x00), import_section.u(deeper_type);
+    const auto reach_type = shares ? state.type_of({{Type::i32}, {}}) : 0;
+    if (shares) {
+        import_section.name("okbc"), import_section.name("reach");
+        import_section.byte(0x00), import_section.u(reach_type);
+    }
     import_section.name("okbc"), import_section.name("started");
     import_section.op({0x03, 0x7f, 0x00});
     import_section.name("okbc"), import_section.name("room");
     import_section.op({0x03, 0x7f, 0x01});
+    if (layout.library) {  // what the program has for all its images
+        import_section.name("okbc"), import_section.name("at");
+        import_section.op({0x03, 0x7e, 0x00});
+        import_section.name("okbc"), import_section.name("images");
+        import_section.op({0x01, 0x70, 0x00, 0x01});
+        import_section.name("okbc"), import_section.name("leave");
+        import_section.op({0x04, 0x00}), import_section.u(tag_type);
+        import_section.name("okbc"), import_section.name("copy");
+        import_section.op({0x04, 0x00}), import_section.u(copy_type);
+    }
 
     Code function_section;
     function_section.u(functions + added);
@@ -805,15 +1031,20 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         for (std::uint32_t which = 0; which < kRecordFunctions; ++which)
             function_section.u(state.type_of(record_shape(which)));
     }
+    if (shares)
+        function_section.u(crosses.internal), function_section.u(crosses.type);
     function_section.u(state.type_of(renew_shape));
 
+    // The functions a call through an address goes to; and the images of the program.
     Code table_section;
-    table_section.u(1);
+    table_section.u(layout.opens ? 2 : 1);
     table_section.op({0x70, 0x00});
-    table_section.u(state.callable.size());
+    table_section.u(state.callable.size() + shares);
+    if (layout.opens)
+        table_section.op({0x70, 0x00, 0x01});
 
     Code global_section;
-    global_section.u(5 + state.words());
+    global_section.u(5 + state.words() + shares);
     global_section.op({0x7f, 0x00, 0x41}), global_section.s(static_cast<std::int32_t>(layout.base)),
         global_section.byte(0x0b);
     global_section.op({0x7f, 0x00, 0x41}), global_section.s(static_cast<std::int32_t>(layout.end)),
@@ -833,30 +1064,49 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     global_section.op({0x7f, 0x00, 0x41}), global_section.s(static_cast<std::int32_t>(least)),
         global_section.byte(0x0b);
     global_section.op({0x7f, 0x01, 0x41, 0x00, 0x0b});  // the room left
+    if (shares)
+        global_section.op({0x7e, 0x01, 0x42, 0x00, 0x0b});  // the address asked for elsewhere
 
     Code export_section;
-    export_section.u(8 + all.exports.size());
-    export_section.name("okbc.base"), export_section.byte(0x03), export_section.u(kBase);
-    export_section.name("okbc.end"), export_section.byte(0x03), export_section.u(kEnd);
-    export_section.name("okbc.entry"), export_section.byte(0x03), export_section.u(kEntry);
+    export_section.u(8 + all.exports.size() + (shares ? 1 : 0) + (layout.opens ? 3 : 0));
+    export_section.name("okbc.base"), export_section.byte(0x03),
+        export_section.u(state.base_global());
+    export_section.name("okbc.end"), export_section.byte(0x03),
+        export_section.u(state.base_global() + 1);
+    export_section.name("okbc.entry"), export_section.byte(0x03),
+        export_section.u(state.base_global() + 2);
     export_section.name("okbc.enter"), export_section.byte(0x00), export_section.u(enter);
     export_section.name("okbc.continue"), export_section.byte(0x00), export_section.u(continue_at);
     export_section.name("okbc.renew"), export_section.byte(0x00), export_section.u(renew);
     export_section.name("okbc.least"), export_section.byte(0x03),
         export_section.u(state.least_global());
     export_section.name("okbc.thread"), export_section.byte(0x03),
-        export_section.u(kFirstSlot);  // the thread's word
+        export_section.u(first_slot);  // the thread's word
+    if (shares)
+        export_section.name("okbc.arrive"), export_section.byte(0x00), export_section.u(arrive);
+    if (layout.opens) {
+        export_section.name("okbc.images"), export_section.op({0x01, 0x01});
+        export_section.name("okbc.leave"), export_section.op({0x04, 0x00});
+        export_section.name("okbc.copy"), export_section.op({0x04, 0x01});
+    }
     for (const auto& each : all.exports) {
         export_section.name("okbc.export." + each.name), export_section.byte(0x00),
             export_section.u(imports + each.function);
     }
 
     Code element_section;
-    element_section.u(1);
-    element_section.op({0x00, 0x41, 0x00, 0x0b});
-    element_section.u(state.callable.size());
+    element_section.u(1 + layout.opens);
+    if (state.table())
+        element_section.op({0x02, state.table(), 0x41, 0x00, 0x0b, 0x00});
+    else
+        element_section.op({0x00, 0x41, 0x00, 0x0b});
+    element_section.u(state.callable.size() + shares);
     for (const auto& [address, function] : state.callable)
         element_section.u(imports + function);
+    if (shares)
+        element_section.u(elsewhere);
+    if (layout.opens)  // the program is the image numbered 0
+        element_section.op({0x02, 0x01, 0x41, 0x00, 0x0b, 0x00, 0x01}), element_section.u(arrive);
 
     // What of the features the module in fact uses.
     std::vector<std::string> needs;
@@ -897,11 +1147,11 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
     section(2, import_section);
     section(3, function_section);
     section(4, table_section);
-    if (leaves || copies) {
+    if ((leaves || copies) && !layout.library) {
         Code tags;
-        tags.u(copies ? 2 : 1);
+        tags.u(second_tag ? 2 : 1);
         tags.byte(0x00), tags.u(tag_type);
-        if (copies)
+        if (second_tag)
             tags.byte(0x00), tags.u(copy_type);
         section(13, tags);
     }
@@ -945,6 +1195,28 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         custom.bytes.insert(custom.bytes.end(), text.begin(), text.end());
         section(0, custom);
     }
+    if (shares) {  // what others find in the image, and what of it moves with the place
+        Code defined;
+        defined.name("okbc.names");
+        std::string text = "{\"names\":{", weak;
+        for (bool first = true; const auto& [name, each] : layout.defined) {
+            text += std::format("{}\"{}\":{}", first ? "" : ",", escaped(name), each.address);
+            if (each.weak)
+                weak += std::format("{}\"{}\"", weak.empty() ? "" : ",", escaped(name));
+            first = false;
+        }
+        text += std::format("}},\"weak\":[{}]}}", weak);
+        defined.bytes.insert(defined.bytes.end(), text.begin(), text.end());
+        section(0, defined);
+    }
+    if (layout.library) {
+        Code moved;
+        moved.name("okbc.moved");
+        for (const auto word : layout.moved)
+            for (int k = 0; k < 4; ++k)
+                moved.byte(static_cast<std::uint8_t>(word >> (8 * k)));
+        section(0, moved);
+    }
     if (layout.names) {  // the custom section `name`: what each function is called
         Code list;
         list.u(imports + functions + added);
@@ -953,6 +1225,8 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
         for (const auto& imported : all.imports)
             name("kal." + imported.name);
         name("okbc.deeper");
+        if (shares)
+            name("okbc.reach");
         for (const auto& function : all.functions)
             name(function.name);
         name("okbc.enter"), name("okbc.start"), name("okbc.deeper.enter"), name("okbc.continue");
@@ -965,6 +1239,9 @@ std::expected<std::vector<std::byte>, ir::Problem> Writing::finish() {
             for (std::uint32_t values = 1; values <= kMostHeld; ++values)
                 name(std::format("okbc.read.{}", values));
         }
+        if (shares)
+            name("okbc.elsewhere"), name("okbc.arrive");
+        name("okbc.renew");
         Code custom;
         custom.name("name");
         custom.byte(1);  // the names of functions

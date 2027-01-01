@@ -245,6 +245,8 @@ private:
                 return takes(0) && result() && each.type != Type::none && each.type != Type::v128
                            ? ""
                            : "no operand, a type";
+            case Op::place:
+                return takes(0) && result() && each.type == Type::i64 ? "" : "no operand, an i64";
             case Op::add:
             case Op::sub:
             case Op::mul:

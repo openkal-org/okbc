@@ -10,10 +10,10 @@ import :code;
 
 namespace okbc::wasm {
 
-// Where what a call handed on is, within its block: the element, the arguments, the task's words,
+// Where what a call handed on is, within its block: the address, the arguments, the task's words,
 // then what came of it.
 struct Handed {
-    static constexpr std::uint32_t element = 0, arguments = 8, words = 88;
+    static constexpr std::uint32_t address = 0, arguments = 8, words = 88;
     std::uint32_t results{0}, status{0}, payload{0}, size{0};
 };
 
@@ -71,19 +71,19 @@ struct Places {
 };
 
 // A body that takes `cost` of the room `room` (a global) on entry. Where it is not left, the call
-// goes by the function `deeper` with the table's element `element`.
+// goes by the function `deeper` with the function's address, which `address` writes.
 Code with_room(const Body& body, std::uint32_t parameters, const Places& places, std::uint32_t cost,
-               std::uint32_t room, std::uint32_t element, std::uint32_t deeper);
+               std::uint32_t room, const Code& address, std::uint32_t deeper);
 
-// `okbc.deeper.enter`: of the module's signature and the table's element, writes the call to its
+// `okbc.deeper.enter`: of the module's signature and the function's address, writes the call to its
 // block, asks the import `deeper` to make it, and gives or throws what came of it: a `leave.to`
 // where the module has them, a copy of the program where it makes them.
 Code deeper_enter(const Words& words, std::uint32_t deeper, bool leaves, bool copies);
 
 // `okbc.continue`: reads a block, makes the call with this instance's room and writes what came of
-// it. `type` is that of the module's signature; `room` and `here` are the globals of the room the
-// runner gives and of the count.
-Code continued(const Words& words, std::uint32_t type, bool leaves, bool copies, std::uint32_t room,
-               std::uint32_t here);
+// it. `type` is that of the module's signature, `slot_of` the helper that gives the table's element
+// for an address; `room` and `here` are the globals of the room the runner gives and of the count.
+Code continued(const Words& words, std::uint32_t type, std::uint32_t slot_of, std::uint8_t table,
+               bool leaves, bool copies, std::uint32_t room, std::uint32_t here);
 
 }  // namespace okbc::wasm

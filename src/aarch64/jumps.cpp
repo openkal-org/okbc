@@ -26,9 +26,10 @@ bool comes_back(const Context& context, std::uint32_t word, std::uint64_t at) {
     if (flow.kind != Flow::call && flow.kind != Flow::jump && flow.kind != Flow::conditional)
         return true;  // through a register: not known
     const auto target = target_of(context, flow.target);
-    if (target.imported)
-        return !context.ends.contains(target.callee);
-    return target.callee >= context.returns.size() || context.returns[target.callee];
+    if (context.ends.contains(target.callee))
+        return false;
+    return target.imported || target.callee >= context.returns.size() ||
+           context.returns[target.callee];
 }
 
 // The values of one register that are followed one by one; past it, it is not said which.
@@ -1096,11 +1097,45 @@ Jumps read_jumps(const Context& context, const image::Function& function, std::u
     return Reading{context, function, end}.run();
 }
 
+// A function of another image is known by its name alone: these are the ones that do not return by
+// what C, POSIX and the C++ ABI say of them, as the compiler took them not to. Of the C++
+// libraries' own, those that throw.
+bool never_returns(std::string_view name) {
+    constexpr std::array<std::string_view, 26> kNames{"kal_exit",
+                                                      "kal_abort",
+                                                      "oki_exit",
+                                                      "abort",
+                                                      "exit",
+                                                      "_exit",
+                                                      "_Exit",
+                                                      "quick_exit",
+                                                      "pthread_exit",
+                                                      "thrd_exit",
+                                                      "longjmp",
+                                                      "_longjmp",
+                                                      "siglongjmp",
+                                                      "__assert_fail",
+                                                      "__stack_chk_fail",
+                                                      "__cxa_throw",
+                                                      "__cxa_rethrow",
+                                                      "__cxa_bad_cast",
+                                                      "__cxa_bad_typeid",
+                                                      "__cxa_pure_virtual",
+                                                      "__cxa_deleted_virtual",
+                                                      "__cxa_call_terminate",
+                                                      "__cxa_call_unexpected",
+                                                      "__cxa_throw_bad_array_new_length",
+                                                      "_Unwind_Resume",
+                                                      "_ZSt9terminatev"};
+    return std::ranges::contains(kNames, name) ||
+           ((name.starts_with("_ZSt") || name.starts_with("_ZNSt")) && name.contains("__throw_"));
+}
+
 std::unordered_set<std::uint32_t> ending_imports(const Context& context) {
     std::unordered_set<std::uint32_t> out;
     for (std::size_t i = 0; i < context.callee_of_import.size(); ++i)
-        if (const auto& name = context.image.imports[i].name;
-            name == "kal_exit" || name == "kal_abort")
+        if (context.callee_of_import[i] != ir::kNone &&
+            never_returns(context.image.imports[i].name))
             out.insert(context.callee_of_import[i]);
     return out;
 }

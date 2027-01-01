@@ -28,6 +28,14 @@ inline constexpr std::int64_t resume =
 inline constexpr std::uint32_t plain = 14, with_resumption = 15;  // how many there are
 }  // namespace word
 
+// Words among the first 65536 bytes of the memory, where nothing of an image lies, that every
+// module over it shares: the one that 16 bytes are changed under, which wasm cannot do in one, and
+// the one that stops the program; and the numbers of the images that lie in each part of the memory
+// (docs/spec/module.md, M-21, M-26).
+namespace low {
+inline constexpr std::uint64_t lock = 120, stop = 124, images = 32768;
+}  // namespace low
+
 // What an activation keeps in its record for a copy of the program to make it anew with, by number
 // (`hold`, `held`). The lower halves of v8 … v15 are kept, as a call keeps them.
 namespace record {
@@ -41,6 +49,7 @@ inline constexpr std::int64_t kept = 21;  // from here, what was kept at the cal
 
 enum class Op : std::uint8_t {
     constant,  // the bits of `immediate`
+    place,     // an address of what is placed where its runner says: `immediate` past that
     // Two integers of one type.
     add,
     sub,

@@ -249,10 +249,12 @@ __attribute__((noinline)) static long twice(int kind) {
 }
 
 void more(void);
+void unwound(void);
 void pairs(void);
 void cases(void) {
     pairs();
     more();
+    unwound();
     for (volatile int which = -5; which <= 1; ++which)
         number("below", below(which));
     static const unsigned char kept[] = {1, 1, 2, 3, 2, 0}, past[] = {1, 7, 0};
@@ -321,6 +323,29 @@ void more(void) {
     number("threaded", run(code, 10));
     down = count;
     number("tails", count(100, 0));
+}
+
+/* The ways out that go to another activation or return, as they are told. */
+int my_unwound(u64* buffer, long value, long goes);
+int my_unwound_before(u64* buffer, long value, long goes);
+__attribute__((noinline)) static long beneath(int (*out)(u64*, long, long), u64* buffer, long n) {
+    if (n == 0)
+        return out(buffer, 20, 0) + out(buffer, 3, 1);
+    return beneath(out, buffer, n - 1) + 1;
+}
+void unwound(void) {
+    int (*const ways[2])(u64*, long, long) = {my_unwound, my_unwound_before};
+    for (int i = 0; i < 2; ++i) {
+        jump_buffer buffer;
+        volatile long returned = 0;
+        const long kept = sink + 11;
+        const int with = my_setjmp(buffer);
+        if (with == 0) {
+            returned = ways[i](buffer, 5, 0);
+            number("not here", beneath(ways[i], buffer, 4));
+        }
+        number("unwound", kept * 100 + returned * 10 + with);
+    }
 }
 
 /* 16 bytes changed as one, by exclusive pairs and by compare-and-swap of pairs. */

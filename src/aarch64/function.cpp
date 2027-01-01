@@ -41,15 +41,14 @@ void Lifter::jump_anywhere(Value address) {
             map_[at + 1] = static_cast<std::byte>((i + 1) >> 8);
         }
     }
-    const auto offset =
-        two(Op::sub, address, i64(static_cast<std::int64_t>(context_.base + begin)));
+    const auto offset = two(Op::sub, address, placed_at(begin));
     const auto inside =
         compare(Op::lt_u, two(Op::sub, offset, i64(4)), i64(static_cast<std::int64_t>(span - 4)));
     const auto here = build_.block(), away = build_.block(), nowhere = build_.block();
     build_.branch(inside, here, away);
     build_.open(here);
     const auto place =
-        two(Op::add, i64(static_cast<std::int64_t>(free_)), two(Op::shr_u, offset, i64(1)));
+        two(Op::add, placed_at(free_ - context_.base), two(Op::shr_u, offset, i64(1)));
     const auto which = build_.make(Op::load, Type::i32, {place}, 0, 2);
     std::vector<std::pair<ir::Block, std::vector<Value>>> edges{{nowhere, {}}};
     for (const auto each : landings_)
@@ -461,10 +460,7 @@ void Lifter::call(const Target& target) {
                                                     ? Type::v128
                                                     : Type::i64,
                                                 variable));
-    hand_on(tail_ || through(now_)
-                ? x(30)
-                : i64(static_cast<std::int64_t>(context_.base + real_of(now_) + 4)),
-            saves(target));
+    hand_on(tail_ || through(now_) ? x(30) : placed_at(real_of(now_) + 4), saves(target));
     before_call();
     const auto results = build_.call(target.callee, context_.internal, arguments);
     set(0, results), set(1, results + 1);
@@ -482,10 +478,7 @@ void Lifter::call_through(Value address) {
                      ? -1
                      : static_cast<std::int64_t>(std::distance(entries_.begin(), entry))));
     }
-    hand_on(tail_ || through(now_)
-                ? x(30)
-                : i64(static_cast<std::int64_t>(context_.base + real_of(now_) + 4)),
-            false);
+    hand_on(tail_ || through(now_) ? x(30) : placed_at(real_of(now_) + 4), false);
     before_call();
     const auto results =
         build_.call_indirect(address, context_.signature_index, context_.internal, arguments);
@@ -511,7 +504,12 @@ void Lifter::watch(std::uint32_t word) {
             read_from_memory_ |= 1u << rt2;
     }
     if ((word & 0xfffffc1f) == 0x9100001f && (read_from_memory_ >> rn & 1))
-        replaces_sp_ = true;  // MOV sp, xN
+        replaces_sp_ = true;                // MOV sp, xN
+    if ((word & 0x1f800000) == 0x12800000)  // MOVZ, MOVN, MOVK
+        constant_ |= 1u << rt;
+    const auto by = field(word, 20, 16);
+    if ((word & 0xffe003ff) == 0x8b2003ff && !(constant_ >> by & 1))
+        moves_sp_by_ = x(by);  // ADD sp, sp, xN
 }
 
 void Lifter::find_resumes() {
@@ -754,7 +752,7 @@ bool Lifter::leads(const Target& target) const {
     if (target.callee == ir::kNone || target.imported)
         return false;  // an import begins none but through its function of the module
     if (target.callee >= context_.leads.size())
-        return target.callee == context_.starts_copy;
+        return target.callee == context_.starts_copy || context_.is_bound(target.callee);
     return context_.leads[target.callee];
 }
 
@@ -920,11 +918,21 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
         build_.trap();
         return;
     }
+    // So does one that has moved the stack pointer by more than the frame, as the compiler that
+    // writes `__builtin_eh_return` has it: by nothing where the function returns.
+    if (moves_sp_by_ && (flow.kind == Flow::leave || flow.kind == Flow::jump_register)) {
+        const auto away = build_.block(), here = build_.block();
+        build_.branch(compare(Op::ne, *moves_sp_by_, i64(0)), away, here);
+        build_.open(away);
+        build_.act(Op::leave_to, Type::none,
+                   {x(target_register), build_.get(Type::i64, kSp), x(0), x(1)});
+        build_.trap();
+        build_.open(here);
+    }
     switch (flow.kind) {
         case Flow::jump:
             if (links(last))  // a call of what is put in there
-                build_.set(kX + 30,
-                           i64(static_cast<std::int64_t>(context_.base + real_of(last) + 4)));
+                build_.set(kX + 30, placed_at(real_of(last) + 4));
             build_.jump(go_to(flow.target));
             break;
         case Flow::conditional:
@@ -978,9 +986,7 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
                 }
                 const auto high = *std::ranges::max_element(block.table);
                 const auto span = (high - block.table_low) / 4 + 1;
-                const auto offset =
-                    two(Op::sub, address,
-                        i64(static_cast<std::int64_t>(context_.base + block.table_low)));
+                const auto offset = two(Op::sub, address, placed_at(block.table_low));
                 const auto number = trunc(two(Op::rotr, offset, i64(2)));
                 const auto stop = build_.block();
                 std::vector<std::pair<ir::Block, std::vector<Value>>> edges;
@@ -1038,7 +1044,9 @@ void Lifter::write(const Block& block) {
     flags_ = block.flags_in;
     stopped_ = false;
     read_from_memory_ = 0;
+    constant_ = 0;
     replaces_sp_ = false;
+    moves_sp_by_ = {};
     const auto last = block.end - 4;
     for (auto here = block.begin; here < block.end; here += 4) {
         now_ = here;

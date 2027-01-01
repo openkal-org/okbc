@@ -10,6 +10,7 @@ constexpr std::array<std::string_view, 6> kTypes{"none", "i32", "i64", "f32", "f
 
 constexpr std::array<std::string_view, static_cast<std::size_t>(Op::count_)> kOps{
     "const",
+    "place",
     "add",
     "sub",
     "mul",

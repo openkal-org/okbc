@@ -14,7 +14,7 @@ namespace {
 constexpr std::uint32_t kChain = 1024;
 // What the engine adds to a frame's values: the return address, the instance, saved registers.
 constexpr std::uint32_t kFrameExtra = 128, kSlot = 16;
-// The most the check itself has on the stack: the arguments handed on and the element.
+// The most the check itself has on the stack: the arguments handed on and the address.
 constexpr std::uint32_t kCheckStack = 12;
 
 std::uint32_t of(Frame frame) {
@@ -395,7 +395,7 @@ std::vector<std::uint32_t> costs(const ir::Module& all, std::size_t guest,
 }
 
 Code with_room(const Body& body, std::uint32_t parameters, const Places& places, std::uint32_t cost,
-               std::uint32_t room, std::uint32_t element, std::uint32_t deeper) {
+               std::uint32_t room, const Code& address, std::uint32_t deeper) {
     const auto held = parameters + static_cast<std::uint32_t>(
                                        body.declared.size());  // what is left after the cost
     const bool second =
@@ -425,7 +425,7 @@ Code with_room(const Body& body, std::uint32_t parameters, const Places& places,
         else
             code.op({0x42, 0x00});
     }
-    code.byte(0x41), code.s(static_cast<std::int32_t>(element));
+    code.append(address);
     code.byte(0x10), code.u(deeper);
     if (places.gives.empty())
         code.op({0x1a, 0x1a});
@@ -500,15 +500,15 @@ void restore_words(Code& code, const Words& words, std::uint32_t block) {
 }  // namespace
 
 Code deeper_enter(const Words& words, std::uint32_t deeper, bool leaves, bool copies) {
-    constexpr std::uint32_t kStack = 9, kElement = 10, kBlock = 11;
+    constexpr std::uint32_t kStack = 9, kAddress = 10, kBlock = 11;
     const auto handed = words.handed();
     Code code = locals_of(std::array{ir::Type::i64});
     // Below the caller's stack pointer and a red zone under it, aligned to 16.
     code.byte(0x20), code.u(kStack), code.byte(0x42), code.s(128 + handed.size), code.byte(0x7d),
         code.byte(0x42), code.s(-16), code.byte(0x83);
     code.byte(0x21), code.u(kBlock);
-    reach(code, kBlock), code.byte(0x20), code.u(kElement), code.byte(0xad),
-        store(code, handed.element);
+    reach(code, kBlock), code.byte(0x20), code.u(kAddress), code.byte(0xad),
+        store(code, handed.address);
     for (std::uint32_t k = 0; k < 10; ++k)
         reach(code, kBlock), code.byte(0x20), code.u(k), store(code, handed.arguments + 8 * k);
     save_words(code, words, kBlock);
@@ -532,8 +532,8 @@ Code deeper_enter(const Words& words, std::uint32_t deeper, bool leaves, bool co
     return code;
 }
 
-Code continued(const Words& words, std::uint32_t type, bool leaves, bool copies, std::uint32_t room,
-               std::uint32_t here) {
+Code continued(const Words& words, std::uint32_t type, std::uint32_t slot_of, std::uint8_t table,
+               bool leaves, bool copies, std::uint32_t room, std::uint32_t here) {
     constexpr std::uint32_t kBlock = 0, kFirst = 1, kSecond = 2, kPayload = 3, kLeft = 7;
     const auto handed = words.handed();
     Code code = locals_of(std::array{ir::Type::i64, ir::Type::i64, ir::Type::i64, ir::Type::i64,
@@ -548,8 +548,8 @@ Code continued(const Words& words, std::uint32_t type, bool leaves, bool copies,
         code.op({0x06, 0x40});
     for (std::uint32_t k = 0; k < 10; ++k)
         reach(code, kBlock), load(code, handed.arguments + 8 * k);
-    reach(code, kBlock), load(code, handed.element), code.byte(0xa7);
-    code.byte(0x11), code.u(type), code.byte(0x00);
+    reach(code, kBlock), load(code, handed.address), code.byte(0x10), code.u(slot_of);
+    code.byte(0x11), code.u(type), code.byte(table);
     code.byte(0x21), code.u(kSecond), code.byte(0x21), code.u(kFirst);
     reach(code, kBlock), code.op({0x42, 0x00}), store(code, handed.status);
     const auto caught = [&](std::uint8_t status, std::uint32_t tag, std::uint32_t count) {

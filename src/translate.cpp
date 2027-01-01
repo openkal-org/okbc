@@ -19,9 +19,34 @@ Refusal wrong(const ir::Problem& problem, std::uint64_t base) {
                    "okbc itself is wrong: " + problem.what};
 }
 
+// What an image is among the images of a process.
+struct Part {
+    bool library{false};  // it comes to a program that runs, having no beginning of its own
+    bool opens{false};  // a program that others come to: it asks the loader for them, or needs some
+                        // that were not given
+    bool binds{false};  // the names of others are bound as it is loaded
+};
+Part part_of(const image::Image& image, const Request& request) {
+    const bool needs = !image.needed.empty() && image.libraries.empty();
+    const bool asks = std::ranges::any_of(image.imports, [](const image::Import& each) {
+        return each.name == "oki_open" || each.name == "oki_open_bytes";
+    });
+    if (!image.entry)
+        return {.library = !request.alone, .opens = false, .binds = !request.alone};
+    return {.library = false, .opens = needs || asks, .binds = needs};
+}
+
+aarch64::Options reading_of(const image::Image& image, const Request& request) {
+    const auto part = part_of(image, request);
+    return {.base = request.base,
+            .placed = part.library,
+            .binds = part.binds,
+            .copies = request.copies};
+}
+
 // okir as text: every function at once, since that is what is written.
 std::expected<Translation, Refusal> to_okir(const image::Image& image, const Request& request) {
-    auto lifted = aarch64::lift(image, {.base = request.base, .copies = request.copies});
+    auto lifted = aarch64::lift(image, reading_of(image, request));
     if (!lifted)
         return std::unexpected(lifted.error());
     if (const auto done = pass::optimise(lifted->program, lifted->functions); !done)
@@ -80,13 +105,10 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
         code += range.end - range.begin;
     Pool pool{threads_for(request.threads, code)};
     Progress progress{request.progress};
-    const auto lifting =
-        aarch64::Lifting::of(image, {.base = request.base,
-                                     .copies = request.copies,
-                                     .pool = &pool,
-                                     .found = [&](std::uint32_t done, std::uint32_t all) {
-                                         progress.found(done, all);
-                                     }});
+    auto options = reading_of(image, request);
+    options.pool = &pool;
+    options.found = [&](std::uint32_t done, std::uint32_t all) { progress.found(done, all); };
+    const auto lifting = aarch64::Lifting::of(image, options);
     if (!lifting)
         return std::unexpected(lifting.error());
     const auto& decoded = lifting->declared();  // as the decoder's functions call one another
@@ -168,6 +190,7 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
     out.report.base = lifting->base(), out.report.end = memory.end,
     out.report.entry = lifting->entry();
 
+    const auto part = part_of(image, request);
     wasm::Layout layout{.base = lifting->base(),
                         .end = memory.end,
                         .entry = lifting->entry(),
@@ -178,13 +201,33 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
                         .translation = kTranslation,
                         .features = request.features,
                         .names = request.names,
-                        .copying = {}};
-    if (const auto copying = lifting->copying())
+                        .copying = {},
+                        .opens = part.opens,
+                        .library = part.library,
+                        .copies = request.copies,
+                        .moved = std::move(memory.moved),
+                        .bound = {},
+                        .soname = image.soname,
+                        .needed = {},
+                        .defined = {}};
+    for (auto& each : memory.bound)
+        layout.bound.push_back({std::move(each.name), each.weak, std::move(each.version), each.own,
+                                std::move(each.words)});
+    for (const auto& name : image.needed)
+        if (std::ranges::none_of(image.libraries,
+                                 [&](const image::Library& each) { return each.name == name; }))
+            layout.needed.push_back(name);
+    if (layout.opens || layout.library)
+        for (const auto& [name, each] : image.defined)
+            layout.defined[name] = {lifting->base() + each.address, each.weak};
+    if (const auto copying = lifting->copying()) {
         layout.copying = wasm::Copying{copying->number, copying->address};
+        layout.defined["kal_space_start"].address = copying->address;  // the libraries' as well
+    }
     for (auto& each : memory.weak)
         layout.weak.push_back({std::move(each.name), std::move(each.words)});
     for (const auto& each : image.libraries)
-        layout.libraries.push_back({each.name, lifting->base() + each.at});
+        layout.libraries.push_back({each.name, lifting->base() + each.at, each.digest});
     const auto kept_declarations = declared;  // what the rewritten functions are held to
     wasm::Writing writing{std::move(declared), std::move(layout)};
 
@@ -263,6 +306,14 @@ std::expected<Translation, Refusal> translate(const Request& request) {
                 refused(merged.error().rule, merged.error().address, merged.error().what));
         read = std::move(*merged);
     }
+    if (part_of(*read, request).library)
+        image::give_way(*read);
+    // A library that comes may begin a copy of the program, and the program makes it.
+    if (part_of(*read, request).opens && request.copies &&
+        std::ranges::none_of(read->imports, [](const image::Import& each) {
+            return each.name == "kal_space_start";
+        }))
+        read->imports.push_back({.name = "kal_space_start", .weak = true, .object = false});
     auto out = request.target == Target::okir ? to_okir(*read, request)
                                               : to_wasm(*read, read->digest, request);
     if (out)

@@ -94,7 +94,8 @@ E2E Zlib__CompressesAsItDoesNatively{"Zlib.CompressesAsItDoesNatively", tag{"tra
                                                  image{std::istreambuf_iterator<char>{in}, {}};
                                              expect(fatal(!image.empty())) << data.string();
                                              const auto made = okbc::translate(
-                                                 {.image = std::as_bytes(std::span(image))});
+                                                 {.image = std::as_bytes(std::span(image)),
+                                                  .alone = true});
                                              expect(fatal(made.has_value()))
                                                  << (made ? "" : made.error().what);
                                              expect(made->report.gaps.empty())

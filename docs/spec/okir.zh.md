@@ -31,6 +31,7 @@ okbc 从一处读入、向另一处写出之间的程序形式。它是内部形
 | | |
 |---|---|
 | `const` | 给定的位；`i32` 取低半部分 |
+| `place` `i64 n` | 镜像所放之处再加 *n*：运行时才知道放在哪里的镜像，它的一个地址 |
 | `add` `sub` `mul` `div.s` `div.u` `and` `or` `xor` `shl` `shr.s` `shr.u` `rotr` | 同一类型的两个整数 |
 | `mul_high.s` `mul_high.u` | 乘积的高半部分 |
 | `clz` `ctz` `byte_swap` `bit_reverse` `popcount` | 一个整数；0 的 `clz` 与 `ctz` 是宽度 |

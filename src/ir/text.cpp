@@ -164,6 +164,7 @@ void write(std::string& out, const Function& function, const Instruction& each,
     line += name_of(each.op);
     switch (each.op) {
         case Op::constant:
+        case Op::place:
             line += std::format(" {} {}", name_of(each.type), each.immediate);
             break;
         case Op::load:
@@ -568,6 +569,7 @@ private:
         std::vector<Value> operands;
         switch (each.op) {
             case Op::constant:
+            case Op::place:
                 each.type = type(), each.immediate = number();
                 break;
             case Op::load:

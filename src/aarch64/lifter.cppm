@@ -148,6 +148,8 @@ struct Convention {
 struct Context {
     const image::Image& image;
     std::uint64_t base{0};
+    bool placed{false};  // a library: its addresses are counted from where its runner places it
+    bool binds{false};   // it goes together with other images as it is loaded, each by itself
     // The function of the module that each function of the image is, by the address it begins at.
     std::unordered_map<std::uint64_t, std::uint32_t> function_at;
     // The pointers of the image's data, by the address of the word that holds each.
@@ -159,8 +161,8 @@ struct Context {
     ir::Signature internal;            // of a function of the image
     ir::Signature external;            // of an import
     std::uint32_t signature_index{0};  // of `internal`, for calls through an address
-    // A word of the memory that 16 bytes are changed under, which wasm cannot do in one.
-    std::uint64_t lock{0};
+    // Of each of the functions that stand for a name of another image, from `first_bound' on.
+    std::uint32_t first_bound{ir::kNone}, bound{0};
     // Whether exceptions pass through frames of this image, so that every call hands on the frame
     // and link registers; and the functions that save their registers to be gone back to, as
     // `setjmp` does, by their numbers.
@@ -186,6 +188,16 @@ struct Context {
     // write. A compiler that knows its callee keeps values in the others across the call.
     const std::vector<std::uint32_t>* clobbered{nullptr};
 
+    // Whether a function of the module calls one of another image, by its name.
+    bool is_bound(std::uint32_t function) const {
+        return function >= first_bound && function - first_bound < bound;
+    }
+    // An address of the image, in a function that is being built.
+    ir::Value address_in(ir::Builder& build, std::uint64_t address) const {
+        const auto at = static_cast<std::int64_t>(base + address);
+        return placed ? build.make(ir::Op::place, ir::Type::i64, {}, at)
+                      : build.constant(ir::Type::i64, at);
+    }
     std::uint32_t word_at(std::uint64_t address) const {
         std::uint32_t out = 0;
         if (address + 4 <= image.memory.size())
@@ -463,6 +475,9 @@ private:
     Value i64(std::int64_t value) {
         return build_.constant(Type::i64, value);
     }
+    Value placed_at(std::uint64_t address) {  // an address of the image
+        return context_.address_in(build_, address);
+    }
     Value i32(std::int64_t value) {
         return build_.constant(Type::i32, value);
     }
@@ -620,9 +635,12 @@ private:
     std::optional<Jumps>& jumps_;  // read when the first jump through a register is met
     std::vector<Resume> resumes_;
     std::uint32_t read_from_memory_{
-        0};  // registers loaded in this block through a base that is no frame's
+        0};                      // registers loaded in this block through a base that is no frame's
+    std::uint32_t constant_{0};  // registers given a constant in this block
     bool replaces_sp_{false};
-    bool tail_{false};  // the call being written does not come back here
+    std::optional<Value> moves_sp_by_;  // what was added to sp in this block, where it is known
+                                        // only as the function runs
+    bool tail_{false};                  // the call being written does not come back here
     // The places a jump that goes anywhere may come to, as `Jumps::landings` says them.
     std::vector<std::uint64_t> landings_;
     std::uint64_t free_{0};

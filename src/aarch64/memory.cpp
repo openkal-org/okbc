@@ -214,9 +214,8 @@ bool Lifter::load_store_pair(std::uint32_t word) {
 bool Lifter::load_literal(std::uint32_t word) {
     const auto opc = field(word, 31, 30), rt = field(word, 4, 0);
     const bool vector = bit(word, 26);
-    const auto address = i64(static_cast<std::int64_t>(
-        context_.base + real_of(now_) +
-        static_cast<std::uint64_t>(sign_extend(field(word, 23, 5), 19) * 4)));
+    const auto address = placed_at(
+        real_of(now_) + static_cast<std::uint64_t>(sign_extend(field(word, 23, 5), 19) * 4));
     if (vector) {
         if (opc == 3)
             return fail("no such instruction");
@@ -363,7 +362,7 @@ bool Lifter::exclusive(std::uint32_t word) {
 
 std::pair<Value, Value> Lifter::change_pair(Value address, Value expected_low, Value expected_high,
                                             Value low, Value high, Value on) {
-    const auto lock = i64(static_cast<std::int64_t>(context_.lock));
+    const auto lock = i64(static_cast<std::int64_t>(ir::low::lock));
     const auto taking = build_.block(), holding = build_.block(), storing = build_.block(),
                after = build_.block();
     const auto out = build_.block({Type::i64, Type::i64});
