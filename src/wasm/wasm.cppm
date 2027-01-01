@@ -58,6 +58,10 @@ struct Layout {
     bool opens{false};    // a program they may come to, or that needs some to begin
     bool library{false};  // one that comes: its addresses are counted from where it is placed
     bool copies{false};   // it may come to a program that begins copies of itself
+    // A library that is code the program wrote as it ran: it brings nothing to the memory, and asks
+    // the runner for a function it does not have (docs/spec/module.md, "Code that a program
+    // writes").
+    bool written{false};
     std::vector<std::uint64_t> moved;
     std::vector<Bound> bound;
     std::string soname;

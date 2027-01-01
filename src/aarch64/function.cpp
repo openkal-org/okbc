@@ -22,10 +22,28 @@ JumpTo Lifter::jump_through(std::uint64_t at) {
     return found != jumps_->at.end() ? found->second : JumpTo{};
 }
 
+// Code written as the program ran: an address at which it is known to go on is gone to, and any
+// other is a function's, in the code or not.
+void Lifter::jump_to_known(Value address) {
+    for (const auto each : landings_) {
+        const auto here = build_.block(), other = build_.block();
+        build_.branch(compare(Op::eq, address, placed_at(each)), here, other);
+        build_.open(here);
+        build_.jump(block_to(each));
+        build_.open(other);
+    }
+    tail_ = true;
+    call_through(address);
+    tail_ = false;
+    leave();
+}
+
 // The address is compared with where the function lies; inside, a map says which landing it is, and
 // another instruction of the function is a trap. Outside, and at the function's own beginning, it
 // is a function called and not come back from.
 void Lifter::jump_anywhere(Value address) {
+    if (context_.written)
+        return jump_to_known(address);
     const auto begin = function_.address;
     const auto span = end_ - begin;
     if (landings_.size() >= 0xffff) {
@@ -283,7 +301,7 @@ void Lifter::discover() {
                     for (const auto target : landings_)
                         found(target);
                     anywhere.insert(at);
-                } else if (!jump.why.empty()) {
+                } else if (!jump.why.empty() && !context_.written) {
                     now_ = at;
                     fail(std::string{jump.why});
                     stopped_ = false;
@@ -636,7 +654,23 @@ void Lifter::call(const Target& target) {
         take_back(*handed), flags_ = {.what = Flags::packed};
 }
 
+void Lifter::call_at(std::uint64_t address) {
+    const auto target = target_of(context_, address);
+    if (target.callee == ir::kNone && context_.written)
+        call_through(placed_at(address));
+    else
+        call(target);
+}
+
 void Lifter::call_through(Value address) {
+    if (context_.written) {
+        // What it goes to may be any of the program's code: an entry that is given a register
+        // beside the arguments, as that of a callback is, or the rest of what this began.
+        constexpr Registers kGiven{(1u << kArguments) - 1, 0xff},
+            kScratch{std::uint64_t{0x1ff} << 9, 0xffff0000};
+        const auto set_here = (tail_ ? set_here_ : set_here_ & kScratch).without(kGiven);
+        hand(set_here, build_.get(Type::i64, kSp), x(30));
+    }
     std::vector<Value> arguments;
     for (unsigned r = 0; r < kArguments; ++r)
         arguments.push_back(x(r));
@@ -1128,6 +1162,13 @@ void Lifter::leave(bool gave_back) {
 // A branch out of the function: what is there is called, and what it gives is given.
 void Lifter::tail(std::uint64_t address) {
     const auto target = target_of(context_, address);
+    if (target.callee == ir::kNone && context_.written) {
+        tail_ = true;
+        call_through(placed_at(address));
+        tail_ = false;
+        leave();
+        return;
+    }
     if (target.callee == ir::kNone) {
         fail("T-1: a branch to an address where no function begins");
         build_.trap();
@@ -1335,7 +1376,7 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
             {  // the block ends because another begins here, or the function ends
                 const bool calls = flow.kind == Flow::call || flow.kind == Flow::call_register;
                 if (flow.kind == Flow::call)
-                    call(target_of(context_, flow.target));
+                    call_at(flow.target);
                 if (flow.kind == Flow::call_register && !describe())
                     call_through(x(flow.reg));
                 if (stopped_) {
@@ -1395,9 +1436,8 @@ void Lifter::write(const Block& block) {
             if (flow.kind != Flow::call)
                 flags_ = {};
             if (flow.kind == Flow::call) {
-                const auto target = target_of(context_, flow.target);
-                call(target);
-                if (!handed_to(target))
+                call_at(flow.target);
+                if (!handed_to(target_of(context_, flow.target)))
                     flags_ = {};
             } else if (flow.kind == Flow::call_register) {
                 if (!describe())
@@ -1421,6 +1461,13 @@ ir::Function Lifter::lift() {
         handed_ = handed_to({own->second});
     find_resumes();
     discover();
+    if (context_.written) {
+        set_here_ = handed_ ? handed_->those : Registers{};
+        for (const auto& [start, block] : blocks_)
+            for (auto at = block.begin; at < block.end; at += 4)
+                set_here_ |= uses_of(word_of(at)).writes;
+        set_here_ = set_here_.without({std::uint64_t{1} << 31, 0});
+    }
     flags_through();
     if (context_.hears || !resumes_.empty() || !entries_.empty())
         find_loops();

@@ -183,8 +183,9 @@ struct Convention {
 struct Context {
     const image::Image& image;
     std::uint64_t base{0};
-    bool placed{false};  // a library: its addresses are counted from where its runner places it
-    bool binds{false};   // it goes together with other images as it is loaded, each by itself
+    bool placed{false};   // a library: its addresses are counted from where its runner places it
+    bool binds{false};    // it goes together with other images as it is loaded, each by itself
+    bool written{false};  // code a program wrote as it ran (`Options::written`)
     // The function of the module that each function of the image is, by the address it begins at.
     std::unordered_map<std::uint64_t, std::uint32_t> function_at;
     // The pointers of the image's data, by the address of the word that holds each.
@@ -414,6 +415,7 @@ private:
     void discover();
     // Where the jump at `at` goes.
     JumpTo jump_through(std::uint64_t at);
+    void jump_to_known(Value address);
     void jump_anywhere(Value address);  // to the instruction of the function the register names, or
                                         // to another function
     // 16 bytes changed as one, under the lock: `compare` and `store` of two doublewords, with every
@@ -517,6 +519,7 @@ private:
     void end_block(const Block& block, const Flow& flow);
     void call(const Target& target);
     void call_through(Value address);
+    void call_at(std::uint64_t address);  // what begins there, of the image or of other code
     // What a thread has of the variables of the image that the instruction being read is of: its
     // number among `Image::systems`. `area`: where the calling thread's begins, asked for once and
     // then held in a word of the task.
@@ -722,7 +725,8 @@ private:
     std::uint32_t read_from_memory_{
         0};  // registers loaded in this block through a base that is no frame's
     const Handed* handed_{nullptr};  // what this function is handed, if it is
-    std::uint32_t constant_{0};      // registers given a constant in this block
+    Registers set_here_;         // of code written as the program ran: what it writes, or is handed
+    std::uint32_t constant_{0};  // registers given a constant in this block
     bool replaces_sp_{false};
     std::optional<Value> moves_sp_by_;  // what was added to sp in this block, where it is known
                                         // only as the function runs

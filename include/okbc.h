@@ -61,6 +61,12 @@ struct okbc_request {
     const struct okbc_library* needed;
     okbc_size needed_count;
     okbc_u32 threads; /* to work on; 0: as many as suit the image and the machine */
+    /* Where `written' is not 0, `image' is none, but code that a program wrote into its memory at
+     * `base' as it ran, and what it leads to from `entries', addresses of that memory, is
+     * translated (docs/spec/module.md, "Code that a program writes"). */
+    int written;
+    const okbc_u64* entries;
+    okbc_size entry_count;
 };
 
 /* The name under which the module of an image, made without features and flags, is kept

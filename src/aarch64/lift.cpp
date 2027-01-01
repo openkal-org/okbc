@@ -419,6 +419,7 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
                                                               .base = options.base,
                                                               .placed = options.placed,
                                                               .binds = options.binds,
+                                                              .written = options.written,
                                                               .function_at = {},
                                                               .pointer_at = {},
                                                               .callee_of_import = {},
@@ -743,6 +744,10 @@ Memory Lifting::memory(std::span<const image::Range> instructions, std::vector<i
     std::map<std::uint32_t, Bound> bound;
     for (std::size_t k = 0; k < state_->bound.size(); ++k)
         bound[state_->bound[k]].words.push_back(base + state_->bound_at[k]);
+    out.end = free;
+    out.data = std::move(kept);
+    if (state_->context.written)  // the program wrote it there
+        return out;
     // The memory with every address in it.
     auto memory = image.memory;
     memory.resize(state_->memory_end, std::byte{0});
@@ -781,8 +786,6 @@ Memory Lifting::memory(std::span<const image::Range> instructions, std::vector<i
         if (each.end <= memory.size())
             std::fill(memory.begin() + static_cast<std::ptrdiff_t>(each.begin),
                       memory.begin() + static_cast<std::ptrdiff_t>(each.end), std::byte{0});
-    out.end = free;
-    out.data = std::move(kept);
     // Runs of bytes that are not zero; a run of 64 zeros or more is left to the memory, which
     // begins so.
     for (std::size_t at = 0; at < memory.size();) {
