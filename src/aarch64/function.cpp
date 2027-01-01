@@ -89,7 +89,7 @@ std::uint64_t Lifter::limit_of(std::uint64_t at) const {
 }
 
 bool Lifter::inside(std::uint64_t at) const {
-    return (at >= function_.address && at < end_) ||
+    return (at >= (context_.written ? code_begin() : function_.address) && at < end_) ||
            (at >= kPutInAt && at < kPutInAt + 4 * placed_.size());
 }
 
@@ -98,6 +98,10 @@ Flow Lifter::resolve(std::uint64_t at) {
         return flow_at(at);
     const auto& convention = *context_.convention;
     const auto flow = flow_of(context_.word_at(at), at);
+    if (context_.written && flow.kind == Flow::call && inside(flow.target)) {
+        linking_.insert(at);  // no call, for its parts keep no convention: it goes there
+        return redirected_[at] = {Flow::jump, flow.target};
+    }
     if (const auto found = convention.refused.find(at); found != convention.refused.end()) {
         now_ = at;
         fail(found->second);
@@ -233,7 +237,7 @@ void Lifter::discover() {
     std::vector<std::uint64_t> work{begin};
     for (const auto& each : resumes_)
         leaders.insert(each.address), work.push_back(each.address);
-    std::set<std::uint64_t> anywhere;
+    std::set<std::uint64_t> anywhere, back;  // `back`: of written code, the places it comes back to
     std::map<std::uint64_t, std::vector<std::uint64_t>> tables;
     const auto found = [&](std::uint64_t address) {
         leaders.insert(address);
@@ -256,6 +260,8 @@ void Lifter::discover() {
                 continue;
             }
             if (flow.kind == Flow::next) {
+                if (const auto made = context_.written ? made_within(context_, at) : std::nullopt)
+                    back.insert(*made), found(*made);
                 if (context_.copies && at + 4 < limit && word_of(at) == kSystemCall)
                     if (const auto called = system_called(at); called && leads({*called, false})) {
                         entries_.insert(at + 4);
@@ -266,13 +272,20 @@ void Lifter::discover() {
             }
             if (flow.kind == Flow::jump && inside(flow.target))
                 found(flow.target);
+            if (context_.written) {
+                if (flow.kind == Flow::jump && links(at))
+                    back.insert(at + 4), found(at + 4);
+                goes_out_ = goes_out_ || flow.kind == Flow::jump_register ||
+                            ((flow.kind == Flow::jump || flow.kind == Flow::conditional) &&
+                             !inside(flow.target));
+            }
             if (flow.kind == Flow::conditional) {
                 if (inside(flow.target))
                     found(flow.target);
                 if (at + 4 < limit)
                     found(at + 4);
             }
-            if (flow.kind == Flow::jump_register && at < kPutInAt) {
+            if (flow.kind == Flow::jump_register && at < kPutInAt && !context_.written) {
                 auto jump = jump_through(at);
                 if (!jump.places.empty()) {
                     for (const auto target : jump.places)
@@ -293,6 +306,8 @@ void Lifter::discover() {
             break;
         }
     }
+    if (context_.written)
+        landings_.assign(back.begin(), back.end());
     for (auto next = leaders.begin(); next != leaders.end(); ++next) {
         const auto start = *next;
         const auto limit = limit_of(start);
@@ -316,15 +331,21 @@ void Lifter::discover() {
             case Flow::jump:
                 if (inside(flow.target))
                     block.after.push_back(flow.target);
+                else if (context_.written)
+                    block.after = landings_;
                 break;
             case Flow::conditional:
                 if (inside(flow.target))
                     block.after.push_back(flow.target);
+                else if (context_.written)
+                    block.after = landings_;
                 if (block.end < limit)
                     block.after.push_back(block.end);
                 break;
             case Flow::jump_register:
-                if (anywhere.contains(last)) {
+                if (context_.written) {
+                    block.after = landings_;
+                } else if (anywhere.contains(last)) {
                     block.anywhere = true;
                     block.after = landings_;
                 } else if (const auto table = tables.find(last); table != tables.end()) {
@@ -336,6 +357,9 @@ void Lifter::discover() {
                 }
                 break;
             case Flow::leave:
+                if (context_.written)
+                    block.after = landings_;
+                break;
             case Flow::stop:
                 break;
             default:
@@ -345,13 +369,13 @@ void Lifter::discover() {
         }
         blocks_.emplace(start, std::move(block));
     }
-    shared_ = anywhere.size() > 1;
+    shared_ = anywhere.size() > 1 || !back.empty();
     find_across();
 }
 
 namespace {
 constexpr unsigned kFlagsHanded = 32;  // the bit of `Registers`
-constexpr std::int64_t kHanded = 768, kVectorsHanded = 256;
+constexpr std::int64_t kHanded = ir::handed_below, kVectorsHanded = 256;
 }  // namespace
 
 void Lifter::find_across() {
@@ -457,7 +481,7 @@ void Lifter::flags_through() {
         changed = false;
         for (auto& [start, block] : blocks_) {
             Flags in;
-            if (handed_ && start == function_.address)
+            if ((handed_ || context_.written) && start == function_.address)
                 in.what = Flags::packed;
             for (const auto from : before[start])
                 in = meet(in, blocks_[from].flags_out);
@@ -636,7 +660,17 @@ void Lifter::call(const Target& target) {
         take_back(*handed), flags_ = {.what = Flags::packed};
 }
 
+void Lifter::call_at(std::uint64_t address) {
+    const auto target = target_of(context_, address);
+    if (target.callee == ir::kNone && context_.written)
+        call_through(placed_at(address));
+    else
+        call(target);
+}
+
 void Lifter::call_through(Value address) {
+    if (context_.written && !tail_)  // an entry may take what these two hold, as a callback's does
+        hand({std::uint64_t{3} << 16, 0}, build_.get(Type::i64, kSp), x(30));
     std::vector<Value> arguments;
     for (unsigned r = 0; r < kArguments; ++r)
         arguments.push_back(x(r));
@@ -1127,6 +1161,8 @@ void Lifter::leave(bool gave_back) {
 
 // A branch out of the function: what is there is called, and what it gives is given.
 void Lifter::tail(std::uint64_t address) {
+    if (context_.written)
+        return go_by(placed_at(address), false);
     const auto target = target_of(context_, address);
     if (target.callee == ir::kNone) {
         fail("T-1: a branch to an address where no function begins");
@@ -1245,6 +1281,12 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
     // A way out that takes the stack pointer and the target from the memory goes to another
     // activation: `longjmp`, and an unwinder's last instruction.
     const auto target_register = field(word, 9, 5);
+    if (context_.written && (flow.kind == Flow::leave || flow.kind == Flow::jump_register)) {
+        go_by(x(target_register), flow.kind == Flow::leave);
+        for (const auto& [made, address] : out_of)
+            build_.open(made), tail(address);
+        return;
+    }
     if (replaces_sp_ && (flow.kind == Flow::leave || flow.kind == Flow::jump_register) &&
         (read_from_memory_ >> target_register & 1)) {
         leave_to(target_register);
@@ -1335,7 +1377,7 @@ void Lifter::end_block(const Block& block, const Flow& flow) {
             {  // the block ends because another begins here, or the function ends
                 const bool calls = flow.kind == Flow::call || flow.kind == Flow::call_register;
                 if (flow.kind == Flow::call)
-                    call(target_of(context_, flow.target));
+                    call_at(flow.target);
                 if (flow.kind == Flow::call_register && !describe())
                     call_through(x(flow.reg));
                 if (stopped_) {
@@ -1395,9 +1437,8 @@ void Lifter::write(const Block& block) {
             if (flow.kind != Flow::call)
                 flags_ = {};
             if (flow.kind == Flow::call) {
-                const auto target = target_of(context_, flow.target);
-                call(target);
-                if (!handed_to(target))
+                call_at(flow.target);
+                if (!handed_to(target_of(context_, flow.target)))
                     flags_ = {};
             } else if (flow.kind == Flow::call_register) {
                 if (!describe())
@@ -1453,6 +1494,8 @@ ir::Function Lifter::lift() {
     if (handed_)
         take_back(handed_->those.without({(1u << kArguments) - 1, 0xff}),
                   build_.parameter(0, kArguments));
+    if (context_.written)
+        begin_written();
     if (!resumes_.empty())
         build_.act(Op::protect, Type::none, {build_.parameter(0, kArguments)});
     // What the thread has of an image's variables is about to go: it is asked for again after this.
@@ -1466,7 +1509,9 @@ ir::Function Lifter::lift() {
     build_.jump(blocks_.at(function_.address).at);
     for (const auto& [start, block] : blocks_)
         write(block);
-    if (shared_) {
+    if (shared_ && context_.written) {
+        write_ways_on();
+    } else if (shared_) {
         at_.reset();
         build_.open(dispatch_);
         build_.read_from(context_.base + function_.address);

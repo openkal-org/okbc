@@ -22,14 +22,17 @@ Refusal wrong(const ir::Problem& problem, std::uint64_t base) {
 // What an image is among the images of a process.
 struct Part {
     bool library{false};  // it comes to a program that runs, having no beginning of its own
-    bool opens{false};  // a program that others come to: it asks the loader for them, or needs some
-                        // that were not given
-    bool binds{false};  // the names of others are bound as it is loaded
+    bool opens{false};    // a program that others come to: it asks the loader for them, needs some
+                          // that were not given, or writes code as it runs
+    bool binds{false};    // the names of others are bound as it is loaded
 };
 Part part_of(const image::Image& image, const Request& request) {
+    if (request.written)
+        return {.library = true, .opens = false, .binds = true};
     const bool needs = !image.needed.empty() && image.libraries.empty();
     const bool asks = std::ranges::any_of(image.imports, [](const image::Import& each) {
-        return each.name == "oki_open" || each.name == "oki_open_bytes";
+        return each.name == "oki_open" || each.name == "oki_open_bytes" ||
+               each.name == "kal_exec_publish" || each.name == "kal_exec_publish_part";
     });
     if (!image.entry)
         return {.library = !request.alone, .opens = false, .binds = !request.alone};
@@ -41,7 +44,8 @@ aarch64::Options reading_of(const image::Image& image, const Request& request) {
     return {.base = request.base,
             .placed = part.library,
             .binds = part.binds,
-            .copies = request.copies};
+            .copies = request.copies,
+            .written = request.written.has_value()};
 }
 
 // okir as text: every function at once, since that is what is written.
@@ -160,6 +164,21 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
         });
     if (refused)
         return std::unexpected(std::move(*refused));
+    // Of written code, whose extent nothing else says: what was read, each part once.
+    std::uint64_t reached = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> parts;
+    if (request.written) {
+        std::ranges::sort(instructions, {}, &image::Range::begin);
+        for (const auto& each : instructions) {
+            const auto begin = lifting->base() + each.begin, end = lifting->base() + each.end;
+            if (parts.empty() || begin > parts.back().second)
+                parts.push_back({begin, end});
+            else
+                parts.back().second = std::max(parts.back().second, end);
+        }
+        for (const auto& [begin, end] : parts)
+            reached += end - begin;
+    }
     const auto narrowed = pass::decide(summaries, decoded, narrowable);
     summaries = {};
 
@@ -186,7 +205,7 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
     declared.data = std::move(memory.data);
     out.report.functions = narrowable;
     out.report.untold = lifting->untold();
-    out.report.code_bytes = lifting->code_bytes();
+    out.report.code_bytes = request.written ? reached : lifting->code_bytes();
     out.report.base = lifting->base(), out.report.end = memory.end,
     out.report.entry = lifting->entry();
 
@@ -207,6 +226,8 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
                         .opens = part.opens,
                         .library = part.library,
                         .copies = request.copies,
+                        .written = request.written.has_value(),
+                        .read = std::move(parts),
                         .moved = std::move(memory.moved),
                         .bound = {},
                         .soname = image.soname,
@@ -284,10 +305,18 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
 
 std::expected<Translation, Refusal> translate(const Request& asked) {
     auto request = asked;
-    if (request.part)
-        return std::unexpected(
-            refused("", request.part->begin,
-                    "translating a part of an image alone is not supported yet"));
+    if (request.written) {
+        const auto read =
+            aarch64::written(request.image, request.written->at, request.written->entry);
+        if (!read)
+            return std::unexpected(read.error());
+        request.base = request.written->at / 65536 * 65536;
+        auto out = request.target == Target::okir ? to_okir(*read, request)
+                                                  : to_wasm(*read, read->digest, request);
+        if (out)
+            out->report.output_bytes = out->output.size();
+        return out;
+    }
     auto read = image::read(request.image);
     if (!read)
         return std::unexpected(refused(read.error().rule, read.error().address, read.error().what));

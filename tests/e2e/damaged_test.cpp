@@ -1,8 +1,8 @@
 // Images are somebody else's bytes. What reads them is held to damaged ones: a small image of its
 // own, one the front end makes and the library that one needs, changed at random from fixed
-// beginnings, several thousand times over. Each gives either a refusal or what was asked for: no
-// fault, no loop without an end, not much memory. OKBC_DAMAGE names one beginning to run alone,
-// or some of them: FIRST-PAST.
+// beginnings, several thousand times over. So is the code a program writes. Each gives either a
+// refusal or what was asked for: no fault, no loop without an end, not much memory. OKBC_DAMAGE
+// names one beginning to run alone, or some of them: FIRST-PAST.
 import std;
 import mcpplibs.mtest;
 import mcpplibs.mtest.e2e;
@@ -356,6 +356,21 @@ void damaged_images_are_read_or_refused() {
     hold("a program at one address", images.at_one, 1500, [&](const Bytes& file) {
         return front_made(okbc::front::make(
             {.program = file, .needed = {images.threaded}, .names = {"libokrt.okso"}}));
+    });
+    // Its code, as a program would have written it at an address of its own.
+    const auto& own = images.own;
+    Bytes code;
+    std::uint64_t entry = 0;
+    for (std::uint64_t i = 0; i < number(own, 56, 2); ++i)
+        if (const auto at = number(own, 32, 8) + 56 * i;
+            number(own, at, 4) == 1 && number(own, at + 4, 4) & 1) {
+            const auto from = own.begin() + static_cast<std::ptrdiff_t>(number(own, at + 8, 8));
+            code.assign(from, from + static_cast<std::ptrdiff_t>(number(own, at + 32, 8)));
+            entry = number(own, 24, 8) - number(own, at + 16, 8);
+        }
+    hold("code that a program writes", code, 1500, [&](const Bytes& file) {
+        return translated(okbc::translate(
+            {.image = file, .written = okbc::Written{.at = 0x40010, .entry = 0x40010 + entry}}));
     });
     hold("its image", images.at_one_made, 1500, [&](const Bytes& file) {
         return translated(

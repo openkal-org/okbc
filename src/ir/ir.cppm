@@ -32,13 +32,19 @@ inline constexpr std::int64_t areas = with_resumption;
 inline constexpr std::int64_t most = 1024;
 }  // namespace word
 
+// How far below the stack pointer code may have put what it goes on with beside the arguments of a
+// call, for what it goes to: registers that no call hands over. Until that has begun nothing else
+// is written there.
+inline constexpr std::int64_t handed_below = 768;
+
 // Words among the first 65536 bytes of the memory, where nothing of an image lies, that every
 // module over it shares: the one that 16 bytes are changed under, which wasm cannot do in one, and
 // the one that stops the program, and before it the one that says that the program is asked for
 // something, which are read as one; whether it hears that now; and the numbers of the images that
 // lie in each part of the memory (docs/spec/module.md, M-21, M-29, M-26).
 namespace low {
-inline constexpr std::uint64_t lock = 112, hearing = 116, asked = 120, stop = 124, images = 32768;
+inline constexpr std::uint64_t changes = 108, lock = 112, hearing = 116, asked = 120, stop = 124,
+                               images = 32768;
 }  // namespace low
 
 // What an activation keeps in its record for a copy of the program to make it anew with, by number

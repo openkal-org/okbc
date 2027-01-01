@@ -145,7 +145,9 @@ int translate(const cmdline::ParsedArgs& asked) {
                          .base = 0,
                          .needed = nullptr,
                          .needed_count = 0,
-                         .threads = 0};
+                         .threads = 0,
+                         .written = 0,
+                         .entry = 0};
     const auto libraries = read_libraries(asked);
     if (!libraries)
         return 1;
@@ -177,6 +179,21 @@ int translate(const cmdline::ParsedArgs& asked) {
             std::from_chars(threads->data(), threads->data() + threads->size(), request.threads);
         if (error != std::errc{} || end != threads->data() + threads->size()) {
             std::println(std::cerr, "okbc: --threads takes a number, not {}", *threads);
+            return 1;
+        }
+    }
+
+    if (const auto at = asked.value("written-at")) {
+        request.written = 1;
+        const auto read = [](std::string_view text, okbc_u64& into) {
+            const bool hexadecimal = text.starts_with("0x");
+            text.remove_prefix(hexadecimal ? 2 : 0);
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), into,
+                                                      hexadecimal ? 16 : 10);
+            return error == std::errc{} && end == text.data() + text.size();
+        };
+        if (!read(*at, request.base) || !read(asked.value("entry").value_or("0"), request.entry)) {
+            std::println(std::cerr, "okbc: --written-at and --entry take an address");
             return 1;
         }
     }
@@ -241,6 +258,13 @@ int main(int argc, char* argv[]) {
             "a library the image needs, or the program of Linux is to run over (libokrt.okso)"))
         .option(cmdline::Option("output").short_name('o').takes_value().value_name("FILE").help(
             "where to write it (<image>.wasm)"))
+        .option(
+            cmdline::Option("written-at")
+                .takes_value()
+                .value_name("ADDRESS")
+                .help("the file is code that a program wrote at ADDRESS of its memory as it ran"))
+        .option(cmdline::Option("entry").takes_value().value_name("ADDRESS").help(
+            "where such code is gone to; what this leads to is translated"))
         .option(cmdline::Option("partial").help(
             "write it even where some places are not translated: they trap"))
         .option(cmdline::Option("names").help("name the module's functions by the image's symbols"))

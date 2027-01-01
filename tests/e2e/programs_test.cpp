@@ -124,7 +124,8 @@ process.stderr.write("handed on " + handed + "\n");
 // The image of a program that begins copies of itself: a copy is another instance, entered with the
 // caller's thread register and run to its end before the caller goes on, as a parent that waits for
 // it. It works in the memory the caller left, which is put back as it was when it has ended: a copy
-// of the memory in all but the address, without a second memory's reservation.
+// of the memory in all but the address, without a second memory's reservation. The word under which
+// 16 bytes are changed (`ir::low::lock`) is as if another thread had held it just then.
 constexpr std::string_view kCopying = R"(
 import { readFileSync } from "node:fs";
 const compiled = new WebAssembly.Module(readFileSync(process.argv[2]));
@@ -140,6 +141,7 @@ const instance = (started) => {
         kal_space_start: (entry, argument, stack) => {
             const left = new Uint8Array(memory.buffer).slice();
             const child = instance(1);
+            new Int32Array(memory.buffer)[28] = 1; // as another thread of the program may have left it
             try { child["okbc.enter"](entry, argument, 0n, stack, own["okbc.thread"].value); }
             catch (error) { if (error !== ended) throw error; }
             new Uint8Array(memory.buffer).set(left);

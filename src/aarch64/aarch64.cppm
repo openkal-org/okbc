@@ -46,6 +46,8 @@ struct Options {
                                   // program opens (docs/spec/module.md, "A library that is opened")
     bool binds{false};    // the names of other images are bound by the runner, and not asked of it
     bool copies{true};    // whether the program can begin a copy of itself (`kal_space_start`)
+    bool written{false};  // code that a program wrote as it ran (`written`): it is entered from
+                          // anywhere, goes anywhere by addresses, and is in the memory already
     Pool* pool{nullptr};  // whose threads it works on; none: the caller's alone
     // Told, as the functions' conventions are found, of how many of how many they are.
     std::function<void(std::uint32_t done, std::uint32_t all)> found{};
@@ -130,6 +132,11 @@ std::expected<Lifted, Gap> lift(const image::Image& image, const Options& option
 // points to, where direct calls and branches out of a function go, and what addresses of code the
 // instructions make. Sorted.
 std::vector<std::uint64_t> functions_by_descent(const image::Image& image);
+
+// Code that a program wrote into its memory at `at` as it ran, as an image that lies at the
+// multiple of 65536 below: one function, what `entry`, an address of the memory, leads to; or none.
+std::expected<image::Image, Gap> written(std::span<const std::byte> bytes, std::uint64_t at,
+                                         std::optional<std::uint64_t> entry);
 
 // One instruction as a function that takes and gives every register: x0 … x30 and sp (i64), the
 // flags as the four bits NZCV (i32), v0 … v31 (v128). It is what a test holds to a processor. A

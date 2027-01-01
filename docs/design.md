@@ -183,6 +183,31 @@ Opening a library that the worker has compiled takes 0.2 to 0.6 ms in Node. Pyth
 extension modules, each translated by itself, begins and imports ten of them in 190 ms the first time and in 67 to 90 ms
 later.
 
+## Code that a program writes
+
+A program may write code as it runs: an entry for each callback, as libffi does, or what a regular expression or a
+function of a script compiles to. It is there only then, and is translated then, where the program first goes to it
+([spec/module.md](spec/module.md), M-30 to M-33). Who runs the program gives okbc the bytes and the address, and a module
+comes back that is a library of a kind: it has an instance for each thread, is called through the table of the images, and
+calls through it.
+
+- What is translated is what the address leads to, and no more: a compiler that writes code keeps much of it that is
+  never gone to, and other things among it. So nothing has to say where its functions are.
+- All of it is one function. The parts a compiler writes call each other as it likes: with every register live, and with
+  the address to come back to anywhere. A call within is therefore a jump, and a return looks for its address among the
+  places the code comes back to, halving them each time, in one block for all of them.
+- What it goes to beside is called by its address, as from an image. The registers that no call hands over lie below the
+  stack pointer then, for the entry of a callback, or for a place of the code that was not seen to be one.
+- A module of it has no data and no map of addresses.
+- Code is written where other code was. A processor is asked to forget it then, by an instruction (`IC IVAU`), and a
+  module counts that in a word. Where the count is another than when a module was last known to hold, its runner
+  compares the bytes that it was made of.
+
+A module of a small function takes 1 ms to make and has 3.5 KB, most of it what every module has. Run so in a page, by way
+of a trial of its C library, the compiler of PCRE2 10.49 passes that library's own tests, with characters of 8, 16 and 32
+bits; and over 36 MB of text GNU grep takes 1.4 to 1.9 times as long with it as natively, and 3 to 23 times as long
+without. What is not there yet: the switches of an interpreter, whose cases are entered one by one.
+
 ## One output
 
 The output depends on the image and the options only: the same bytes whichever compiler built okbc, whatever it
@@ -580,5 +605,6 @@ Signals are what the C library under the program makes of openkal: a program hea
 ends and its own alarms. A signal to another thread does not end what that thread waits in, and so neither does
 `pthread_cancel`.
 
-A program that writes machine code as it runs is not translated: the code is not there to be read. Neither is an image
-that does not keep what [spec/images.md](spec/images.md) asks for. Instructions of SVE, SME and MTE trap.
+Code that a program writes as it runs is translated where its runner asks for it, and where the program has the memory of
+openkal (`kal_exec_alloc`, `kal_exec_publish`); the C library under programs of Linux does not give such memory yet. An
+image that does not keep what [spec/images.md](spec/images.md) asks for is not translated. Instructions of SVE, SME and MTE trap.

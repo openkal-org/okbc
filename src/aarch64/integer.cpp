@@ -835,7 +835,10 @@ bool Lifter::system(std::uint32_t word) {
                            {two(Op::bit_and, x(rt), i64(-64)), i32(0), i64(64)});
                 return true;
             }
-        case 0xd50b7520:
+        case 0xd50b7520:  // IC IVAU: what was made of code there is to be looked at again (M-33)
+            build_.make(Op::atomic_add, Type::i32,
+                        {i64(static_cast<std::int64_t>(ir::low::changes)), i32(1)}, 0, 4);
+            return true;
         case 0xd50b7b20:
         case 0xd50b7b00:
         case 0xd50b7e20:

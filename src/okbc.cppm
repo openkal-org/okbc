@@ -49,16 +49,19 @@ inline constexpr std::string_view kVersion = "0.1.0";
 
 // Which translation this is: one more with each change after which an image comes out as other
 // bytes. A module says it, and the name a module is kept under ends with it (`key`).
-inline constexpr std::uint32_t kTranslation = 4;
+inline constexpr std::uint32_t kTranslation = 5;
 
 enum class Target : std::uint8_t {
     wasm,  // a module as docs/spec/module.md describes it
     okir,  // the form between, as text
 };
 
-// A part of an image: the functions that begin in it.
-struct Range {
-    std::uint64_t begin{0}, end{0};
+// Code that a program wrote into its memory as it ran: where its bytes lie, and the address at
+// which it is entered. What that leads to is translated, as a module that comes to the program
+// (docs/spec/module.md, "Code that a program writes"); of no entry, a module that has nothing.
+struct Written {
+    std::uint64_t at{0};
+    std::optional<std::uint64_t> entry;
 };
 
 // A library the image needs, by the name it is needed by where it states none of its own.
@@ -69,11 +72,11 @@ struct Needed {
 
 struct Request {
     std::span<const std::byte> image;
-    std::vector<Needed> needed;  // merged with the image into one module
+    std::optional<Written> written;  // what is given is no image but such code
+    std::vector<Needed> needed;      // merged with the image into one module
     Target target{Target::wasm};
     wasm::Features features{};
     std::uint64_t base{0x10000};  // where the image lies in the module's memory
-    std::optional<Range> part;    // translating a part alone is not supported yet
     bool names{false};            // the image's names of its functions in the module
     // Whether a program that imports `kal_space_start` can begin a copy of itself. Where not, the
     // module answers that call with `kal_err_not_supported` and is made as of a program that does

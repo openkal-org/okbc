@@ -1608,7 +1608,8 @@ private:
 
     // A function that keeps no convention is handed every register it touches, and gives them
     // back, where it is no run to be put in or another goes on into it. What it goes on to gives
-    // them back in its place, and so is handed them all.
+    // them back in its place, and so is handed them all. So is a run that takes x16 or x17: code
+    // that a program writes goes there by its address, as to the entry of libffi's callbacks.
     void find_handed() {
         const auto count = static_cast<std::uint32_t>(functions_.size());
         std::vector<std::uint32_t> those;
@@ -1617,8 +1618,10 @@ private:
             if (const auto g = run_on_into(f); g != ir::kNone)
                 gone_into[g] = true;
         for (std::uint32_t f = 0; f < count; ++f)
-            if ((!out_.straight[f] || gone_into[f]) && out_.unconventional(f) &&
-                out_.effects[f].moves && !context_.saving.contains(f) && functions_[f].pads.empty())
+            if ((!out_.straight[f] || gone_into[f] || context_.written ||
+                 (out_.effects[f].takes & (only(16) | only(17))).any()) &&
+                out_.unconventional(f) && out_.effects[f].moves && !context_.saving.contains(f) &&
+                functions_[f].pads.empty())
                 those.push_back(f);
         // An activation that went on to another function is not made anew in a copy of the program:
         // who it went on to returns for it, and so has to give back what it was handed.

@@ -20,6 +20,7 @@ these words:
 | At | |
 |---|---|
 | 112 | a lock under which 16 bytes are changed as one, which WebAssembly has no operation for |
+| 108 | counts the changes of code that the program writes (M-33) |
 | 116 | not 0 while a handler runs at a turn of a loop (M-29) |
 | 120 | the word that says that the program is asked for something (M-29) |
 | 124 | the word that stops the program (M-21) |
@@ -95,6 +96,30 @@ thread of the program has an instance of each, made when a call first goes there
 of the program has the libraries in the memory that was copied, and its instances of them are made as they are
 called. `setjmp` is known by its name where it is another image's.
 
+## Code that a program writes
+
+A program may write code as it runs, into memory it has of `openkal.exec`. That code is not in the image. It is
+translated where it is gone to, by who runs the program or by what that asks: okbc is given the bytes, the address they
+lie at and the one they are entered at, and translates what that leads to. The module comes to the program as an
+opened library does, and M-22 to M-28 hold for it but for the following.
+
+| | |
+|---|---|
+| M-30 | Its addresses are those of the memory: `okbc.at` is 0. It brings nothing to the memory, and reads there what the program reads of its code. Its custom section has `written`, a list of the address it is entered at, and `read`, the code it was made of, and neither `library`, `needed` nor `bound`. |
+| M-31 | The memory lies in parts of 262144 bytes that hold nothing else, and the runner writes their number (M-25) when it gives the memory to the program. What `okbc.reach` puts in the table for that number is any module made of that code. One made without an entry has no function, and serves for every such number. |
+| M-32 | Where such a module is called at an address it does not have, or after code has changed, it calls the import `okbc.absent(address: i64)`. The runner puts in `okbc.images`, at the number of that part, the `okbc.arrive` of a module that is entered there and was made of the code as it is, and has one made where there is none. The module then makes the call again. The code has to be published (`kal_exec_publish`) by then; a runner that has nothing for the address ends the program. |
+| M-33 | Code may change. The word (`i32`) at 108 counts the changes: every module adds to it where the program executes `IC IVAU`, which a processor asks for before code that was written anew is run, and the runner where memory is published again. A module of written code imports `okbc.since`, a mutable global (`i32`) of each instance, and holds while that is what the word is. The runner reads the word, compares the bytes named under `read` with those the module was made of, and sets the global to what it read. Who is in such code as it changes goes on in what it was. Memory that is given back takes the number 0 (M-25), and is given out again under another. |
+
+A program translated from an image that imports `kal_exec_publish` or `kal_exec_publish_part` has what M-28 says of one
+that opens libraries.
+
+Nothing says of such code where its functions are or what its parts keep for each other. What an entry leads to is
+therefore one function: a call within the code is a jump, and a return or a jump through a register goes to the place of
+the code that the address is, of those behind its calls and those whose address the code makes, or else out. What is gone
+to by an address finds in the memory below the stack pointer the registers that a call does not hand over, where it takes
+any; so the entry of libffi's callbacks finds x17. A part that is called within the code and jumps to a place of the code
+that is not known to be one ends the program.
+
 ## How it is entered
 
 | | |
@@ -132,7 +157,7 @@ An engine gives a thread a stack of its own size, which no interface names; in W
 |---|---|
 | M-15 | The module imports a mutable global `okbc.room` (`i32`): the bytes of engine stack that the runner says this instance's thread still has. The module reads it when it is instantiated and each time `okbc.continue` is entered, counts from there in a global of its own, and does not write it. A function that can be on a cycle of calls takes from it on entry what it costs, and gives it back on every way out, an exception it catches among them. The cost is counted as the engine's first tier lays a frame out, 16 bytes for each parameter, local and operand at its deepest and 128 more, of the function and of the chain of calls under it that keeps no account. |
 | M-16 | `okbc.least`, an exported constant (`i32`), is at least the most any one function takes. A runner gives each instance no less, or a call would be handed on for ever. |
-| M-17 | Where less is left than a function takes, it is not entered: its call is written to a block on the program's stack, under the stack pointer and 128 bytes below it, and the import `okbc.deeper(block: i64)` is called. The runner has the export `okbc.continue(block: i64)` called in another instance over the same memory, on another thread, with that instance's own room, and returns from `okbc.deeper` once that has returned. |
+| M-17 | Where less is left than a function takes, it is not entered: its call is written to a block on the program's stack, 768 bytes below the stack pointer, under what code may have put there for what it goes on to (M-30), and the import `okbc.deeper(block: i64)` is called. The runner has the export `okbc.continue(block: i64)` called in another instance over the same memory, on another thread, with that instance's own room, and returns from `okbc.deeper` once that has returned. |
 | M-18 | What the block holds is okbc's alone; the runner needs its address and nothing else. It is the same for every module of one translation, since a call of a library is continued by way of the program's module. An exception by which the continued call is left (M-13, M-20) is kept in the block and thrown again where `okbc.deeper` returns. |
 
 The program sees nothing of it: the memory, the stack pointer and the words of the task are the same.
@@ -152,6 +177,8 @@ A custom section `okbc` holds JSON:
 | `asked` | the address of the word that says that the program is asked for something, where the module looks at it (M-29) |
 | `imports` | the names imported as `kal.<name>` |
 | `opens` | true where the program may open libraries (M-28) |
+| `written` | of code that a program wrote: a list of the address it is entered at, empty where it has nothing (M-30); of the keys after this one only the next is there then |
+| `read` | of the same: `[address, address, …]`, the beginning and the end of each part of the code it was made of |
 | `library` | of a library that is opened: the name others need it by, which may be empty; a program does not have the key |
 | `needed` | of such a library, and of a program that was translated without libraries it needs: their names |
 | `bound` | of the same: `[{"name": …, "weak": true, "version": …, "own": address, "at": [address, …]}]`: the names of other images and the words their addresses are added to (M-24); `weak`, `version` and `own` only where there is such |

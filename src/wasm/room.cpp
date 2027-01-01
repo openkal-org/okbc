@@ -509,9 +509,9 @@ Code deeper_enter(const Words& words, std::uint32_t deeper, bool leaves, bool co
     constexpr std::uint32_t kStack = 9, kAddress = 10, kBlock = 11;
     constexpr auto handed = Words::handed();
     Code code = locals_of(std::array{ir::Type::i64});
-    // Below the caller's stack pointer and a red zone under it, aligned to 16.
-    code.byte(0x20), code.u(kStack), code.byte(0x42), code.s(128 + handed.size), code.byte(0x7d),
-        code.byte(0x42), code.s(-16), code.byte(0x83);
+    // Below the caller's stack pointer and what may be handed on under it, aligned to 16.
+    code.byte(0x20), code.u(kStack), code.byte(0x42), code.s(ir::handed_below + handed.size),
+        code.byte(0x7d), code.byte(0x42), code.s(-16), code.byte(0x83);
     code.byte(0x21), code.u(kBlock);
     reach(code, kBlock), code.byte(0x20), code.u(kAddress), code.byte(0xad),
         store(code, handed.address);
