@@ -91,7 +91,16 @@ class Task {
                 view().setUint16(kImages + (2 * at) / kPart, number, true);
                 return BigInt(at);
             },
-            kal_exec_publish: (region) => ((regions.get(view().getUint16(kImages + (2 * Number(region)) / kPart, true)).published = true), 0n),
+            kal_exec_publish: (at) => {
+                // Published again it is other code, and what was made of it is nobody's: it has another number (M-33).
+                const word = kImages + (2 * Number(at)) / kPart, number = view().getUint16(word, true), region = regions.get(number);
+                if (region.published) {
+                    regions.delete(number), regions.set(++numbers, { ...region, modules: [] });
+                    view().setUint16(word, numbers, true);
+                }
+                region.published = true;
+                return 0n;
+            },
             kal_exec_free: (region) => {
                 const word = kImages + (2 * Number(region)) / kPart;
                 regions.delete(view().getUint16(word, true)), view().setUint16(word, 0, true), free.push(Number(region));

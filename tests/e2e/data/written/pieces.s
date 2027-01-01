@@ -79,6 +79,23 @@ goes_on_end:
     ret
 turns_end:
 
+    piece parts                     // that keep nothing for each other, and go back by any register
+    mov x9, x30
+    mov x10, #3
+    mov x11, #0
+10: bl 11f
+    subs x10, x10, #1
+    b.ne 10b
+    mov x0, x11
+    br x9
+11: mov x12, x30
+    mul x13, x10, x0
+    bl 12f
+    br x12
+12: add x11, x11, x13
+    ret
+parts_end:
+
     piece passes                    // on to a function of the program, and one more
     stp x29, x30, [sp, #-16]!
     mov x29, sp

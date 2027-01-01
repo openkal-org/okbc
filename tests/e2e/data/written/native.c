@@ -16,6 +16,9 @@ int kal_exec_publish(void* region, u64 size) {
         __asm__ volatile("dc cvau, %0\n dsb ish\n ic ivau, %0\n dsb ish\n isb" : : "r"(at) : "memory");
     return call(protect, (long)region, (long)size, reads | runs, 0, 0, 0) != 0;
 }
+void writable(void* region, u64 size) {
+    call(protect, (long)region, (long)size, reads | writes, 0, 0, 0);
+}
 void kal_exec_free(void* region, u64 size) {
     call(unmap, (long)region, (long)size, 0, 0, 0, 0);
 }

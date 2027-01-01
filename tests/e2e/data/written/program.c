@@ -39,10 +39,19 @@ PIECE(calls);
 PIECE(gives);
 PIECE(goes_on);
 PIECE(turns);
+PIECE(parts);
 PIECE(passes);
 PIECE(answers);
 extern const unsigned goes_on_there[];
 extern void receives(void);
+
+#ifdef NATIVE
+void writable(void* region, u64 size);
+#else  // what runs here is a module of the code, and the memory is written as any
+static void writable(void* region, u64 size) {
+    (void)region, (void)size;
+}
+#endif
 
 static unsigned* put(unsigned* at, const unsigned* from, const unsigned* to) {
     unsigned* const begin = at;
@@ -93,6 +102,8 @@ static long deep(long levels) {
 typedef long function(long, long);
 void cases(void) {
     unsigned* const one = kal_exec_alloc(region_size);
+    if (!one)
+        number("no memory", 0), kal_exit(5);
     // Apart, so that what lies between is no code; and what is called later is there already.
     function* const sum = (function*)PUT(one + 100, sums);
     double (*const half)(double, long) = (double (*)(double, long))PUT(one + 900, halves);
@@ -104,6 +115,7 @@ void cases(void) {
     second->to = receives, second->beside = 8;
     function* const on = (function*)PUT(one + 4000, goes_on);
     function* const turning = (function*)PUT(one + 5000, turns);
+    function* const parted = (function*)PUT(one + 6000, parts);
     publish(one);
 
     number("sum", sum(3, 4));
@@ -116,6 +128,7 @@ void cases(void) {
     }
     number("goes on", on(30, (long)(one + 4000 + (goes_on_there - goes_on))));
     number("turns", turning(100000, 0));
+    number("parts", parted(5, 0));
 
     // A second piece of memory: through what is written there a copy of the program is made, an
     // activation is left, and calls go deep.
@@ -142,6 +155,11 @@ void cases(void) {
     for (unsigned answer = 41; answer < 44; ++answer) {
         unsigned* const region = kal_exec_alloc(region_size);
         PUT(region, answers)[0] |= answer << 5;
+        publish(region);
+        number("answers", ((long (*)(void))region)());
+        // And once more in the same memory, published again.
+        writable(region, region_size);
+        region[0] += 100 << 5;
         publish(region);
         number("answers", ((long (*)(void))region)());
         kal_exec_free(region, region_size);

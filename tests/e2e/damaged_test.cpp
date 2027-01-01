@@ -370,8 +370,7 @@ void damaged_images_are_read_or_refused() {
         }
     hold("code that a program writes", code, 1500, [&](const Bytes& file) {
         return translated(okbc::translate(
-            {.image = file,
-             .written = okbc::Written{.at = 0x40010, .entries = {0x40010 + entry}}}));
+            {.image = file, .written = okbc::Written{.at = 0x40010, .entry = 0x40010 + entry}}));
     });
     hold("its image", images.at_one_made, 1500, [&](const Bytes& file) {
         return translated(

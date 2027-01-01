@@ -185,7 +185,7 @@ struct Context {
     std::uint64_t base{0};
     bool placed{false};   // a library: its addresses are counted from where its runner places it
     bool binds{false};    // it goes together with other images as it is loaded, each by itself
-    bool written{false};  // code a program wrote as it ran (`Options::written`)
+    bool written{false};  // code a program wrote as it ran (written.cpp)
     // The function of the module that each function of the image is, by the address it begins at.
     std::unordered_map<std::uint64_t, std::uint32_t> function_at;
     // The pointers of the image's data, by the address of the word that holds each.
@@ -260,6 +260,9 @@ struct Target {
 // Whether instructions stand around `address`, looked at from `begin` on at the earliest, or
 // constants that read as some here and there (find.cpp).
 bool is_code(const image::Image& image, std::uint64_t begin, std::uint64_t address);
+
+// The place of written code whose address the instructions at `at` make, if they make one.
+std::optional<std::uint64_t> made_within(const Context& context, std::uint64_t at);
 Target target_of(const Context& context,
                  std::uint64_t address);  // through a stub of the procedure linkage table
 // The function whose address the word at `at` holds.
@@ -415,7 +418,6 @@ private:
     void discover();
     // Where the jump at `at` goes.
     JumpTo jump_through(std::uint64_t at);
-    void jump_to_known(Value address);
     void jump_anywhere(Value address);  // to the instruction of the function the register names, or
                                         // to another function
     // 16 bytes changed as one, under the lock: `compare` and `store` of two doublewords, with every
@@ -725,8 +727,7 @@ private:
     std::uint32_t read_from_memory_{
         0};  // registers loaded in this block through a base that is no frame's
     const Handed* handed_{nullptr};  // what this function is handed, if it is
-    Registers set_here_;         // of code written as the program ran: what it writes, or is handed
-    std::uint32_t constant_{0};  // registers given a constant in this block
+    std::uint32_t constant_{0};      // registers given a constant in this block
     bool replaces_sp_{false};
     std::optional<Value> moves_sp_by_;  // what was added to sp in this block, where it is known
                                         // only as the function runs
@@ -740,6 +741,17 @@ private:
     bool shared_{false};
     ir::Block dispatch_{ir::kNone};
     std::uint32_t jumped_{0};  // the variable that holds the address jumped to
+
+    // ── code that a program wrote as it ran (written.cpp) ──
+
+    void begin_written();
+    std::uint64_t code_begin() const;
+    void go_by(Value address, bool returns);
+    void go_out(Value address);
+    void write_ways_on();
+    bool goes_out_{false};        // it goes to where it is not known
+    std::uint32_t left_by_{0};    // the variable of the address that it is left by,
+    std::uint32_t returning_{0};  // and that of whether it goes on by a return
     std::uint32_t written_now_{0};
     ir::Builder build_;
     std::map<std::uint64_t, Block> blocks_;  // by where each begins

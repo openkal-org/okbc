@@ -88,7 +88,8 @@ extern "C" int okbc_translate(const okbc_request* asked, const okbc_sink* sink,
         request.base = asked->base;
     if (asked->written)
         request.written = {.at = asked->base,
-                           .entries = {asked->entries, asked->entries + asked->entry_count}};
+                           .entry = asked->entry ? std::optional<std::uint64_t>{asked->entry}
+                                                 : std::nullopt};
     for (okbc_size i = 0; i < asked->needed_count; ++i)
         request.needed.push_back(
             {asked->needed[i].name,

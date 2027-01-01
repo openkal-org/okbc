@@ -134,9 +134,9 @@ std::expected<Lifted, Gap> lift(const image::Image& image, const Options& option
 std::vector<std::uint64_t> functions_by_descent(const image::Image& image);
 
 // Code that a program wrote into its memory at `at` as it ran, as an image that lies at the
-// multiple of 65536 below: the functions that `entries`, addresses of the memory, lead to.
+// multiple of 65536 below: one function, what `entry`, an address of the memory, leads to; or none.
 std::expected<image::Image, Gap> written(std::span<const std::byte> bytes, std::uint64_t at,
-                                         std::span<const std::uint64_t> entries);
+                                         std::optional<std::uint64_t> entry);
 
 // One instruction as a function that takes and gives every register: x0 … x30 and sp (i64), the
 // flags as the four bits NZCV (i32), v0 … v31 (v128). It is what a test holds to a processor. A

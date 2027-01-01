@@ -193,13 +193,17 @@ calls through it.
 
 - What is translated is what the address leads to, and no more: a compiler that writes code keeps much of it that is
   never gone to, and other things among it. So nothing has to say where its functions are.
-- It follows less than in an image, for nothing is known of who else goes there. A jump through a register whose places
-  are not seen goes on at the address as to another function, with the registers handed on in the memory. It is slower
-  than a jump and as right, where the rest is a part of the same function.
-- A module of it has no data and no map of its addresses, which are few: they are compared one by one, halved each time.
+- All of it is one function. The parts a compiler writes call each other as it likes: with every register live, and with
+  the address to come back to anywhere. A call within is therefore a jump, and a return looks for its address among the
+  places the code comes back to, halving them each time, in one block for all of them.
+- What it goes to beside is called by its address, as from an image. The registers that no call hands over lie below the
+  stack pointer then, for the entry of a callback, or for a place of the code that was not seen to be one.
+- A module of it has no data and no map of addresses.
 
-A module of a small function takes 1 ms to make and has 3.5 KB, most of it what every module has. What is not there yet:
-code that is changed after it was run, where nobody publishes it again.
+A module of a small function takes 1 ms to make and has 3.5 KB, most of it what every module has. Run so, the code that
+PCRE2 compiles 37 patterns of every kind to matches as on a processor. Over 36 MB of text GNU grep takes 1.4 to 1.9 times
+as long with it as natively, and 3 to 23 times as long without. What is not there yet: code that is changed after it was
+run, where nobody publishes it again; and the switches of an interpreter, whose cases are entered one by one.
 
 ## One output
 

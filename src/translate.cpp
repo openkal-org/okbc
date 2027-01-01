@@ -164,6 +164,9 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
         });
     if (refused)
         return std::unexpected(std::move(*refused));
+    std::uint64_t reached = 0;  // of written code, whose extent nothing else says
+    for (const auto& each : instructions)
+        reached += each.end - each.begin;
     const auto narrowed = pass::decide(summaries, decoded, narrowable);
     summaries = {};
 
@@ -190,7 +193,7 @@ std::expected<Translation, Refusal> to_wasm(const image::Image& image,
     declared.data = std::move(memory.data);
     out.report.functions = narrowable;
     out.report.untold = lifting->untold();
-    out.report.code_bytes = lifting->code_bytes();
+    out.report.code_bytes = request.written ? reached : lifting->code_bytes();
     out.report.base = lifting->base(), out.report.end = memory.end,
     out.report.entry = lifting->entry();
 
@@ -291,7 +294,7 @@ std::expected<Translation, Refusal> translate(const Request& asked) {
     auto request = asked;
     if (request.written) {
         const auto read =
-            aarch64::written(request.image, request.written->at, request.written->entries);
+            aarch64::written(request.image, request.written->at, request.written->entry);
         if (!read)
             return std::unexpected(read.error());
         request.base = request.written->at / 65536 * 65536;

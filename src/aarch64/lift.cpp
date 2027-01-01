@@ -552,7 +552,7 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
         options.binds || std::ranges::any_of(functions, [](const image::Function& each) {
             return !each.pads.empty();
         });
-    for (std::uint32_t i = 0; i < count; ++i)
+    for (std::uint32_t i = 0; i < count && !options.written; ++i)
         if (const auto saves = saves_registers(image, functions[i], state->limits[i]);
             saves.registers) {
             context.saving.insert(i);
@@ -560,12 +560,13 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
         }
     std::vector<std::uint32_t> handing_on;
     for (std::uint32_t i = 0; i < count; ++i)
-        if (!context.saving.contains(i))
+        if (!context.saving.contains(i) && !options.written)
             if (const auto rest = behind_saving(context, functions[i], state->limits[i]))
                 handing_on.push_back(i), context.behind.push_back(*rest);
     context.saving.insert_range(handing_on);
     if (context.copies)
-        context.leads = leading(context, functions, state->limits);
+        context.leads = options.written ? std::vector<bool>(count, true)
+                                        : leading(context, functions, state->limits);
 
     // The declarations: every function's name, address and signature.
     auto& declared = state->declared;
@@ -582,12 +583,14 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
         function.name = name_for(function.name.empty() ? std::format("f_{:x}", function.address)
                                                        : function.name,
                                  taken);
-        state->code_bytes += state->limits[i] - function.address;
+        if (!options.written)
+            state->code_bytes += state->limits[i] - function.address;
         declare(function.name, options.base + function.address, context.internal);
         declared.callable[options.base + function.address] = i;
     }
     context.ends = ending_imports(context);
-    context.returns = may_return(context, functions, state->limits);
+    context.returns = options.written ? std::vector<bool>(count, true)
+                                      : may_return(context, functions, state->limits);
     for (const auto& each : image.pointers) {
         if (each.absolute || each.import_index != image::kNone)
             continue;
@@ -599,7 +602,8 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
     std::ranges::sort(state->pointed);
     context.pointed = state->pointed;
     for (const auto& range : image.code)
-        for (auto at = (range.begin + 3) / 4 * 4; at + 8 <= range.end; at += 4) {
+        for (auto at = (range.begin + 3) / 4 * 4; at + 8 <= range.end && !options.written;
+             at += 4) {
             const auto page = context.word_at(at), add = context.word_at(at + 4);
             const auto reg = page & 0x1f;
             if ((page & 0x9f000000) == 0x90000000 &&
@@ -612,8 +616,15 @@ std::expected<Lifting, Gap> Lifting::of(const image::Image& image, const Options
     context.clobbered = &state->clobbered;
     Pool alone{1};
     state->convention =
-        convention_of(context, functions, state->limits, options.pool ? *options.pool : alone,
-                      state->used, state->clobbered, options.found);
+        options.written
+            ? Convention{.effects = std::vector<Effects>(count),
+                         .untold = std::vector<bool>(count, false),
+                         .straight = {},
+                         .put_in = {},
+                         .refused = {},
+                         .handed = {}}
+            : convention_of(context, functions, state->limits, options.pool ? *options.pool : alone,
+                            state->used, state->clobbered, options.found);
     context.convention = &state->convention;
     for (std::uint32_t k = 0; k < thunks; ++k) {
         const auto& imported = image.imports[state->function_imports[k]];

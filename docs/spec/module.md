@@ -99,24 +99,25 @@ called. `setjmp` is known by its name where it is another image's.
 
 A program may write code as it runs, into memory it has of `openkal.exec`. That code is not in the image. It is
 translated where it is gone to, by who runs the program or by what that asks: okbc is given the bytes, the address they
-lie at and the addresses they are entered at, and translates what these lead to. The module comes to the program as an
+lie at and the one they are entered at, and translates what that leads to. The module comes to the program as an
 opened library does, and M-22 to M-28 hold for it but for the following.
 
 | | |
 |---|---|
-| M-30 | Its addresses are those of the memory: `okbc.at` is 0. It brings nothing to the memory, and reads there what the program reads of its code. Its custom section has `written`, the addresses of the functions it has, and neither `library`, `needed` nor `bound`. |
-| M-31 | The memory lies in parts of 262144 bytes that hold nothing else, and the runner writes their number (M-25) when it gives the memory to the program. What `okbc.reach` puts in the table for that number is any module made of that code. One made with no address at all has no function and serves for every such number. |
-| M-32 | Where such a module is called at an address it does not have, it calls the import `okbc.absent(address: i64)`. The runner puts in `okbc.images`, at the number of that part, the `okbc.arrive` of a module that has a function there, and has one made where there is none. The module then makes the call again. The code has to be published (`kal_exec_publish`) by then; a runner that has nothing for the address ends the program. |
-| M-33 | A module holds for the bytes it was made of. Memory that is given back takes the number 0, and is given out again under another number. |
+| M-30 | Its addresses are those of the memory: `okbc.at` is 0. It brings nothing to the memory, and reads there what the program reads of its code. Its custom section has `written`, a list of the address it is entered at, and neither `library`, `needed` nor `bound`. |
+| M-31 | The memory lies in parts of 262144 bytes that hold nothing else, and the runner writes their number (M-25) when it gives the memory to the program. What `okbc.reach` puts in the table for that number is any module made of that code. One made without an entry has no function, and serves for every such number. |
+| M-32 | Where such a module is called at an address it does not have, it calls the import `okbc.absent(address: i64)`. The runner puts in `okbc.images`, at the number of that part, the `okbc.arrive` of the module that is entered there, and has it made where there is none. The module then makes the call again. The code has to be published (`kal_exec_publish`) by then; a runner that has nothing for the address ends the program. |
+| M-33 | A module holds for the bytes it was made of. Memory that is published again takes another number. Memory that is given back takes the number 0, and is given out again under another. |
 
 A program translated from an image that imports `kal_exec_publish` or `kal_exec_publish_part` has what M-28 says of one
 that opens libraries.
 
-Nothing says of such code where its functions are or what they keep: a function is what an address leads to, as far as
-its instructions go. A jump through a register goes to one of the places the function is seen to make the address of, and
-otherwise to a function at that address. That may be the rest of the same one: the registers are handed on below the
-stack pointer, where a function that takes more than a call hands it finds them. So is x17, by which the entry of
-libffi's callbacks finds what the callback is.
+Nothing says of such code where its functions are or what its parts keep for each other. What an entry leads to is
+therefore one function: a call within the code is a jump, and a return or a jump through a register goes to the place of
+the code that the address is, of those behind its calls and those whose address the code makes, or else out. What is gone
+to by an address finds in the memory below the stack pointer the registers that a call does not hand over, where it takes
+any; so the entry of libffi's callbacks finds x17. A part that is called within the code and jumps to a place of the code
+that is not known to be one ends the program.
 
 ## How it is entered
 
@@ -175,7 +176,7 @@ A custom section `okbc` holds JSON:
 | `asked` | the address of the word that says that the program is asked for something, where the module looks at it (M-29) |
 | `imports` | the names imported as `kal.<name>` |
 | `opens` | true where the program may open libraries (M-28) |
-| `written` | of code that a program wrote: the addresses of its functions (M-30); no key after this one is there then |
+| `written` | of code that a program wrote: a list of the address it is entered at, empty where it has nothing (M-30); no key after this one is there then |
 | `library` | of a library that is opened: the name others need it by, which may be empty; a program does not have the key |
 | `needed` | of such a library, and of a program that was translated without libraries it needs: their names |
 | `bound` | of the same: `[{"name": …, "weak": true, "version": …, "own": address, "at": [address, …]}]`: the names of other images and the words their addresses are added to (M-24); `weak`, `version` and `own` only where there is such |

@@ -69,7 +69,7 @@ void answer(const std::filesystem::path& there, const std::stop_token& over) {
         okbc::Written written;
         std::uint64_t entry = 0;
         std::ifstream{named("ask")} >> written.at >> entry;
-        written.entries = {entry};
+        written.entry = entry;
         const auto code = read(named("code"));
         write(named("made"), module_of({.image = code, .written = written}));
         std::filesystem::rename(named("made"), named("wasm"));
@@ -110,8 +110,9 @@ Printed both_ways(int deep, std::string_view room = {}) {
             argv.push_back((data / each).string());
         run(std::move(argv));
     };
-    build({"-static", "-o", "native"}, {"program/native.c", "written/native.c", "written/program.c",
-                                        "written/pieces.s", "jumps/jump.s"});
+    build({"-static", "-DNATIVE", "-o", "native"},
+          {"program/native.c", "written/native.c", "written/program.c", "written/pieces.s",
+           "jumps/jump.s"});
     build({"-fPIC", "-shared", "-fvisibility=hidden", "-Wl,-e,_start", "-Wl,-z,max-page-size=65536",
            "-Wl,--eh-frame-hdr", "-o", "program.oke"},
           {"program/image.c", "program/note.s", "written/program.c", "written/pieces.s",

@@ -56,12 +56,12 @@ enum class Target : std::uint8_t {
     okir,  // the form between, as text
 };
 
-// Code that a program wrote into its memory as it ran: where its bytes lie, and the addresses at
-// which it is entered. What they lead to is translated, as a module that comes to the program
-// (docs/spec/module.md, "Code that a program writes").
+// Code that a program wrote into its memory as it ran: where its bytes lie, and the address at
+// which it is entered. What that leads to is translated, as a module that comes to the program
+// (docs/spec/module.md, "Code that a program writes"); of no entry, a module that has nothing.
 struct Written {
     std::uint64_t at{0};
-    std::vector<std::uint64_t> entries;
+    std::optional<std::uint64_t> entry;
 };
 
 // A library the image needs, by the name it is needed by where it states none of its own.
